@@ -101,6 +101,39 @@
       (setq ezf-dispatch-sources
             (assoc-delete-all "test" ezf-dispatch-sources)))))
 
+(ert-deftest ezf-project-tasks-collect-supported-project-files ()
+  (let* ((root (make-temp-file "ezf-project-" t))
+         (subdirectory (expand-file-name "src" root)))
+    (unwind-protect
+        (progn
+          (make-directory subdirectory)
+          (with-temp-file (expand-file-name "Makefile" root)
+            (insert ".PHONY: build test\nbuild test:\n\t@true\n"))
+          (with-temp-file (expand-file-name "justfile" root)
+            (insert "lint:\n    true\n"))
+          (with-temp-file (expand-file-name "package.json" root)
+            (insert "{\"scripts\":{\"test\":\"vitest\"}}"))
+          (with-temp-file (expand-file-name "Cargo.toml" root)
+            (insert "[package]\nname = \"example\"\n"))
+          (with-temp-file (expand-file-name "Taskfile.yml" root)
+            (insert "version: '3'\ntasks:\n  deploy:\n    cmds: [true]\n"))
+          (let* ((source
+                  (ezf--project-task-source
+                   (list :directory (file-name-as-directory subdirectory))))
+                 (items (plist-get source :items)))
+            (should (equal (plist-get source :ezf-action) 'replace))
+            (should (= (length items) 10))
+            (should (assoc "make build" items))
+            (should (assoc "just lint" items))
+            (should (assoc "cargo test" items))
+            (should (assoc "task deploy" items))
+            (should (seq-find
+                     (lambda (item)
+                       (string-match-p "npm run test" (cdr item)))
+                     items))
+            (should (string-prefix-p "(cd " (cdr (assoc "make build" items))))))
+      (delete-directory root t))))
+
 (ert-deftest ezf-history-widget-action-returns-raw-command ()
   (let* ((command "echo one")
          (candidate

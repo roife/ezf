@@ -108,6 +108,11 @@ The supported actions are `insert`, which replaces the current shell token;
 and `cd`, which changes directory. Dispatcher responses encode the action and
 value as two NUL-delimited fields.
 
+The Project tasks source discovers the nearest Makefile, Justfile,
+`package.json`, `Cargo.toml`, or Taskfile. Selecting a task replaces the current
+command line with the corresponding command. When invoked below the project
+root, the command runs in a subshell rooted at the project directory.
+
 ## Shell widgets
 
 Sourcing a frontend installs these bindings in an interactive shell:

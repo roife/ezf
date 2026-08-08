@@ -37,6 +37,7 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'json)
 (require 'seq)
 (require 'subr-x)
 (require 'consult)
@@ -264,6 +265,135 @@ When DIRECTORIES-ONLY is non-nil, build a directory source."
               :highlight t)
      :ezf-action ,(if directories-only 'cd 'insert)))
 
+(defconst ezf--project-task-files
+  '("GNUmakefile" "makefile" "Makefile"
+    "justfile" ".justfile" "Justfile"
+    "package.json" "Cargo.toml" "Taskfile.yml" "Taskfile.yaml"))
+
+(defun ezf--project-task-root (directory)
+  "Return the nearest task project root above DIRECTORY."
+  (locate-dominating-file
+   directory
+   (lambda (parent)
+     (seq-some (lambda (file)
+                 (file-exists-p (expand-file-name file parent)))
+               ezf--project-task-files))))
+
+(defun ezf--matching-names (filename regexp)
+  "Return names captured by REGEXP in FILENAME."
+  (with-temp-buffer
+    (insert-file-contents filename)
+    (let (names)
+      (while (re-search-forward regexp nil t)
+        (push (match-string-no-properties 1) names))
+      (nreverse names))))
+
+(defun ezf--make-tasks (filename)
+  "Return Make tasks parsed from FILENAME."
+  (mapcan
+   (lambda (targets)
+     (mapcar (lambda (target)
+               (cons (concat "make " target) (concat "make " target)))
+             (split-string targets)))
+   (ezf--matching-names
+    filename
+    "^\\([[:alnum:]_][[:alnum:]_.-]*\\(?:[ \t]+[[:alnum:]_][[:alnum:]_.-]*\\)*\\)[ \t]*:")))
+
+(defun ezf--just-tasks (filename)
+  "Return Just tasks parsed from FILENAME."
+  (cl-loop
+   for name in (ezf--matching-names
+                filename
+                "^\\([[:alpha:]_][[:alnum:]_-]*\\)\\(?:[ \t]+[^:=\n]+\\)?:")
+   unless (member name '("alias" "export" "set"))
+   collect (cons (concat "just " name) (concat "just " name))))
+
+(defun ezf--package-tasks (root)
+  "Return package script tasks from ROOT."
+  (let* ((filename (expand-file-name "package.json" root))
+         (runner (cond
+                  ((file-exists-p (expand-file-name "pnpm-lock.yaml" root)) "pnpm")
+                  ((file-exists-p (expand-file-name "yarn.lock" root)) "yarn")
+                  ((or (file-exists-p (expand-file-name "bun.lock" root))
+                       (file-exists-p (expand-file-name "bun.lockb" root))) "bun")
+                  (t "npm"))))
+    (when (file-exists-p filename)
+      (with-temp-buffer
+        (insert-file-contents filename)
+        (when-let* ((scripts (gethash "scripts" (json-parse-buffer))))
+          (let (tasks)
+            (maphash
+             (lambda (name script)
+               (let ((command (format "%s run %s"
+                                      runner (shell-quote-argument name))))
+                 (push (cons (format "%s  %s" command script) command) tasks)))
+             scripts)
+            (nreverse tasks)))))))
+
+(defun ezf--taskfile-tasks (filename)
+  "Return Taskfile tasks parsed from FILENAME."
+  (with-temp-buffer
+    (insert-file-contents filename)
+    (goto-char (point-min))
+    (when (re-search-forward "^tasks:[ \t]*$" nil t)
+      (forward-line)
+      (let (tasks)
+        (while (and (not (eobp))
+                    (or (looking-at-p "^[ \t]") (looking-at-p "^$")))
+          (when (looking-at "^  \\([[:alnum:]_.:-]+\\):")
+            (let ((name (match-string-no-properties 1)))
+              (push (cons (concat "task " name) (concat "task " name)) tasks)))
+          (forward-line))
+        (nreverse tasks)))))
+
+(defun ezf--project-tasks (root directory)
+  "Return task candidates for ROOT, invoked from DIRECTORY."
+  (let* ((makefile
+          (seq-find (lambda (file)
+                      (file-exists-p (expand-file-name file root)))
+                    '("GNUmakefile" "makefile" "Makefile")))
+         (justfile
+          (seq-find (lambda (file)
+                      (file-exists-p (expand-file-name file root)))
+                    '("justfile" ".justfile" "Justfile")))
+         (taskfile
+          (seq-find (lambda (file)
+                      (file-exists-p (expand-file-name file root)))
+                    '("Taskfile.yml" "Taskfile.yaml")))
+         (tasks
+          (delete-dups
+           (append
+            (and makefile (ezf--make-tasks (expand-file-name makefile root)))
+            (and justfile (ezf--just-tasks (expand-file-name justfile root)))
+            (ezf--package-tasks root)
+            (when (file-exists-p (expand-file-name "Cargo.toml" root))
+              (mapcar (lambda (command) (cons command command))
+                      '("cargo build" "cargo check" "cargo test"
+                        "cargo run" "cargo clippy")))
+            (and taskfile (ezf--taskfile-tasks
+                           (expand-file-name taskfile root)))))))
+    (if (file-equal-p root directory)
+        tasks
+      (mapcar
+       (lambda (task)
+         (setcdr task
+                 (format "(cd %s && %s)"
+                         (shell-quote-argument (directory-file-name root))
+                         (cdr task)))
+         task)
+       tasks))))
+
+(defun ezf--project-task-source (context)
+  "Return a project task source for CONTEXT."
+  (when-let* ((directory (plist-get context :directory))
+              (root (ezf--project-task-root directory))
+              (items (ezf--project-tasks root directory)))
+    `( :name "Project tasks"
+       :narrow ?t
+       :category command
+       :items ,items
+       :ezf-action replace)))
+
 (defun ezf--dispatch-action (candidate source context)
   "Build the shell action for CANDIDATE from SOURCE and CONTEXT."
   (let ((action (plist-get source :ezf-action)))
@@ -376,6 +506,7 @@ INITIAL-INPUT seeds the Consult filtering process."
  "file" (apply-partially #'ezf--fd-dispatch-source nil))
 (ezf-define-dispatch-source
  "directory" (apply-partially #'ezf--fd-dispatch-source t))
+(ezf-define-dispatch-source "project-task" #'ezf--project-task-source)
 
 (defun ezf--serialize-result (result)
   "Serialize RESULT for a shell frontend."
