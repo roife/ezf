@@ -63,6 +63,11 @@ The function receives COMMAND and DATETIME."
   :type 'function
   :group 'ezf)
 
+(defcustom ezf-async-threshold (* 1024 1024)
+  "Candidate file size in bytes at which generic selection becomes asynchronous."
+  :type 'integer
+  :group 'ezf)
+
 (cl-defstruct (ezf--history-entry
                (:constructor ezf--history-entry-create))
   datetime command (count 1))
@@ -128,14 +133,75 @@ more horizontal whitespace characters."
       (insert-file-contents filename))
     (buffer-string)))
 
+(defun ezf--async-file-source (filename separator)
+  "Return a Consult async source reading FILENAME by SEPARATOR."
+  (lambda (sink)
+    (let (process rest)
+      (lambda (action)
+        (pcase action
+          ('setup
+           (funcall sink 'setup)
+           (funcall sink [indicator running])
+           (setq rest ""
+                 process
+                 (make-process
+                  :name "ezf-candidates"
+                  :command (list "cat" filename)
+                  :coding 'utf-8-unix
+                  :noquery t
+                  :filter
+                  (lambda (_process output)
+                    (let* ((records (split-string (concat rest output)
+                                                  separator))
+                           (last (car (last records))))
+                      (setq rest last)
+                      (when-let* ((records (delete "" (butlast records))))
+                        (funcall sink records))))
+                  :sentinel
+                  (lambda (finished _event)
+                    (when (eq finished process)
+                      (when (not (string-empty-p rest))
+                        (funcall sink (list rest)))
+                      (funcall sink
+                               `[indicator
+                                 ,(if (= (process-exit-status finished) 0)
+                                      'finished
+                                    'failed)]))))))
+          ('destroy
+           (when process
+             (let ((running process))
+               (setq process nil)
+               (delete-process running)))
+           (funcall sink 'destroy))
+          (_ (funcall sink action)))))))
+
+(defun ezf--async-read-multiple (filename separator initial-input)
+  "Select multiple records from FILENAME asynchronously.
+SEPARATOR delimits records and INITIAL-INPUT seeds the minibuffer."
+  (let ((table
+         (funcall
+          (consult--async-pipeline
+           (ezf--async-file-source filename separator)
+           (consult--async-indicator)
+           (consult--async-refresh))
+          (consult--async-sink))))
+    (consult--with-async table
+      (completing-read-multiple
+       "Pick a candidate: "
+       (lambda (string predicate action)
+         (complete-with-action action (funcall table nil) string predicate))
+       nil t initial-input))))
+
 (defun ezf--generic-source (filename _field initial-input input-separator)
   "Select candidates from FILENAME using INITIAL-INPUT and INPUT-SEPARATOR."
-  (completing-read-multiple
-   "Pick a candidate: "
-   (split-string (ezf--read filename)
-                 (if (string= input-separator "nul") "\0" "\n")
-                 t)
-   nil t initial-input))
+  (let ((separator (if (string= input-separator "nul") "\0" "\n")))
+    (if (>= (file-attribute-size (file-attributes filename))
+            ezf-async-threshold)
+        (ezf--async-read-multiple filename separator initial-input)
+      (completing-read-multiple
+       "Pick a candidate: "
+       (split-string (ezf--read filename) separator t)
+       nil t initial-input))))
 
 (defun ezf--generic-action (candidates arguments)
   "Extract fields from CANDIDATES according to widget ARGUMENTS."

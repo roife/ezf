@@ -79,5 +79,41 @@
            (ezf--history-entry-create :datetime "2026-08-09" :command command))))
     (should (equal (ezf--history-action candidate nil) command))))
 
+(ert-deftest ezf-async-file-source-streams-nul-delimited-candidates ()
+  (let ((file (make-temp-file
+               "ezf-candidates-" nil nil "alpha\0two\nlines\0gamma\0"))
+        candidates finished source)
+    (unwind-protect
+        (progn
+          (setq source
+                (funcall
+                 (ezf--async-file-source file "\0")
+                 (lambda (action)
+                   (pcase action
+                     (`[indicator finished] (setq finished t))
+                     ((pred consp)
+                      (setq candidates (append candidates action)))))))
+          (funcall source 'setup)
+          (while (not finished)
+            (accept-process-output nil 0.1))
+          (should (equal candidates '("alpha" "two\nlines" "gamma"))))
+      (when source
+        (funcall source 'destroy))
+      (delete-file file))))
+
+(ert-deftest ezf-generic-source-streams-files-at-threshold ()
+  (let ((file (make-temp-file "ezf-candidates-" nil nil "abc"))
+        (ezf-async-threshold 3)
+        arguments)
+    (unwind-protect
+        (cl-letf (((symbol-function 'ezf--async-read-multiple)
+                   (lambda (&rest args)
+                     (setq arguments args)
+                     '("selected"))))
+          (should (equal (ezf--generic-source file nil "query" "nul")
+                         '("selected")))
+          (should (equal arguments (list file "\0" "query"))))
+      (delete-file file))))
+
 (provide 'ezf-test)
 ;;; ezf-test.el ends here
