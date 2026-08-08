@@ -4,7 +4,7 @@
 # Select piped candidates with Emacs completion.
 ezf() {
     local read0=0 print0=0 query='' field=''
-    local candidates
+    local candidates candidate_dir writer shell_options
     local -a selections
 
     while (($#)); do
@@ -37,14 +37,22 @@ ezf() {
         shift
     done
 
-    candidates=$(mktemp /tmp/ezf-candidates.XXXXXXXX)
-    cat >"$candidates"
+    candidate_dir=$(mktemp -d /tmp/ezf-candidates.XXXXXXXX)
+    candidates=$candidate_dir/input
+    mkfifo "$candidates"
+    shell_options=$-
+    set +m
+    cat >"$candidates" &
+    writer=$!
+    [[ $shell_options == *m* ]] && set -m
 
     local separator=line
     ((read0)) && separator=nul
     readarray -d '' -t selections \
         < <(__ezf_call generic "$candidates" "$field" "$query" "$separator")
-    rm -f -- "$candidates"
+    kill "$writer" 2>/dev/null || :
+    wait "$writer" 2>/dev/null || :
+    rm -r -- "$candidate_dir"
     ((${#selections[@]})) || return 1
 
     if ((print0)); then

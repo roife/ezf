@@ -55,9 +55,11 @@ git branch --all | ezf --query main
 
 `--field` uses zero-based fields. It accepts one field (`1`), an inclusive
 range (`1-6`), or an open range (`1-`). Multiple selections are printed one per
-line by default; `--print0` produces NUL-delimited output. Candidate files at
-least 1 MiB are streamed into the completion UI instead of being loaded before
-the minibuffer opens. Customize `ezf-async-threshold` to change the cutoff.
+line by default; `--print0` produces NUL-delimited output. Stdin is streamed
+through a FIFO so the minibuffer can open while candidates are still arriving.
+Regular candidate files at least 1 MiB are also streamed instead of being loaded
+before the minibuffer opens. Customize `ezf-async-threshold` to change the
+cutoff.
 
 ## Custom sources and widgets
 

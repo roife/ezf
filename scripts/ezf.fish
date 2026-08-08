@@ -19,8 +19,11 @@ function ezf --description 'Select piped candidates with Emacs completion'
         return
     end
 
-    set -l candidates (mktemp /tmp/ezf-candidates.XXXXXXXX)
-    cat >$candidates
+    set -l candidate_dir (mktemp -d /tmp/ezf-candidates.XXXXXXXX)
+    set -l candidates $candidate_dir/input
+    mkfifo $candidates
+    sh -c 'exec cat > "$1"' sh $candidates &
+    set -l writer $last_pid
     set -q _flag_field; or set _flag_field ''
     set -q _flag_query; or set _flag_query ''
     set -l separator line
@@ -28,7 +31,9 @@ function ezf --description 'Select piped candidates with Emacs completion'
 
     set -l selections (__ezf-call generic "$candidates" "$_flag_field" \
         "$_flag_query" "$separator" | string split0)
-    rm -f -- $candidates
+    kill $writer 2>/dev/null
+    wait $writer 2>/dev/null
+    rm -r -- $candidate_dir
     set -q selections[1]; or return 1
 
     if set -q _flag_print0

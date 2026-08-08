@@ -3,6 +3,7 @@
 zmodload zsh/parameter
 
 ezf() {
+    setopt localoptions nomonitor
     local read0=0 print0=0 query='' field=''
 
     while (( $# )); do
@@ -35,13 +36,18 @@ ezf() {
         shift
     done
 
-    local candidates=$(mktemp /tmp/ezf-candidates.XXXXXXXX)
-    cat >"$candidates"
+    local candidate_dir=$(mktemp -d /tmp/ezf-candidates.XXXXXXXX)
+    local candidates=$candidate_dir/input
+    mkfifo "$candidates"
+    cat >"$candidates" &
+    local writer=$!
 
     local separator=line
     (( read0 )) && separator=nul
     local output=$(__ezf-call generic "$candidates" "$field" "$query" "$separator")
-    rm -f -- "$candidates"
+    kill "$writer" 2>/dev/null || true
+    wait "$writer" 2>/dev/null || true
+    rm -r -- "$candidate_dir"
     [[ -n $output ]] || return 1
 
     local -a selections=("${(@0)output[1,-2]}")

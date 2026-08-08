@@ -115,5 +115,19 @@
           (should (equal arguments (list file "\0" "query"))))
       (delete-file file))))
 
+(ert-deftest ezf-generic-source-streams-nonregular-input ()
+  (let ((fifo (make-temp-file "ezf-fifo-")) arguments)
+    (delete-file fifo)
+    (should (= (call-process "mkfifo" nil nil nil fifo) 0))
+    (unwind-protect
+        (cl-letf (((symbol-function 'ezf--async-read-multiple)
+                   (lambda (&rest args)
+                     (setq arguments args)
+                     '("selected"))))
+          (should (equal (ezf--generic-source fifo nil "query" "line")
+                         '("selected")))
+          (should (equal arguments (list fifo "\n" "query"))))
+      (delete-file fifo))))
+
 (provide 'ezf-test)
 ;;; ezf-test.el ends here

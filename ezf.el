@@ -202,8 +202,9 @@ SEPARATOR delimits records and INITIAL-INPUT seeds the minibuffer."
 (defun ezf--generic-source (filename _field initial-input input-separator)
   "Select candidates from FILENAME using INITIAL-INPUT and INPUT-SEPARATOR."
   (let ((separator (if (string= input-separator "nul") "\0" "\n")))
-    (if (>= (file-attribute-size (file-attributes filename))
-            ezf-async-threshold)
+    (if (or (not (file-regular-p filename))
+            (>= (file-attribute-size (file-attributes filename))
+                ezf-async-threshold))
         (ezf--async-read-multiple filename separator initial-input)
       (completing-read-multiple
        "Pick a candidate: "
