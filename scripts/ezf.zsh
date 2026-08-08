@@ -1,0 +1,144 @@
+# Requires Zsh 5.9 or newer.
+
+zmodload zsh/parameter
+
+ezf() {
+    local read0=0 print0=0 query='' field=''
+
+    while (( $# )); do
+        case $1 in
+            -h|--help)
+                printf '%s\n' \
+                    'usage: COMMAND | ezf [OPTIONS]' \
+                    '' \
+                    '  -q, --query TEXT   start with TEXT as the filter' \
+                    '  -f, --field RANGE  return a zero-based field (1, 1-6, or 1-)' \
+                    '  -z, --read0        read NUL-delimited candidates' \
+                    '  -Z, --print0       print NUL-delimited selections'
+                return
+                ;;
+            -z|--read0) read0=1 ;;
+            -Z|--print0) print0=1 ;;
+            -q|--query)
+                query=$2
+                shift
+                ;;
+            -f|--field)
+                field=$2
+                shift
+                ;;
+            *)
+                printf 'ezf: unknown option: %s\n' "$1" >&2
+                return 2
+                ;;
+        esac
+        shift
+    done
+
+    local candidates=$(mktemp /tmp/ezf-candidates.XXXXXXXX)
+    cat >"$candidates"
+
+    local separator=line
+    (( read0 )) && separator=nul
+    local output=$(__ezf-call generic "$candidates" "$field" "$query" "$separator")
+    rm -f -- "$candidates"
+    [[ -n $output ]] || return 1
+
+    local -a selections=("${(@0)output[1,-2]}")
+    if (( print0 )); then
+        printf '%s\0' "${selections[@]}"
+    else
+        printf '%s\n' "${selections[@]}"
+    fi
+}
+
+__ezf-call() {
+    local exchange=$(mktemp -d /tmp/ezf.XXXXXXXX)
+    printf '%s\0' "$@" >"$exchange/request"
+
+    emacsclient -nw -u -e \
+        "(ezf-client \"$exchange/request\" \"$exchange/result\")" <&2 >&2
+    local exit_status=1
+    if [[ -s $exchange/result ]]; then
+        cat "$exchange/result"
+        exit_status=0
+    fi
+    rm -r -- "$exchange"
+    return $exit_status
+}
+
+ezf-file-widget() {
+    local query=${LBUFFER##*[[:space:]]}
+    local start=$((${#LBUFFER} - ${#query}))
+    query=${query#\"}
+    query=${query#\'}
+
+    local selection
+    if IFS= read -r -d '' selection < <(__ezf-call file "$PWD" "$query"); then
+        local suffix=' '
+        [[ $RBUFFER == [[:space:]]* ]] && suffix=
+        LBUFFER="${LBUFFER[1,start]}${(q)selection}${suffix}"
+    fi
+    zle redisplay
+}
+
+ezf-history-widget() {
+    local history_file=$(mktemp /tmp/ezf-history.XXXXXXXX)
+    __ezf-write-history "$history_file"
+
+    local selection
+    if IFS= read -r -d '' selection \
+            < <(__ezf-call history "$history_file" "$BUFFER"); then
+        BUFFER=$selection
+        CURSOR=${#BUFFER}
+    fi
+    rm -f -- "$history_file"
+    zle redisplay
+}
+
+__ezf-write-history() {
+    local file=$1 marker=$'\x1e' separator=$'\x1f'
+    local -a events=(${(Onk)history})
+    local -A datetimes
+    local line event
+
+    : >"$file"
+    (( $#events )) || return
+    while IFS= read -r line; do
+        event=${${line%%$marker*}//[[:space:]]/}
+        line=${line#*$marker}
+        datetimes[$event]=${line%%$separator*}
+    done < <(fc -l -r -t "$marker%Y-%m-%d %H:%M:%S$separator" \
+        "$events[-1]" "$events[1]")
+
+    for event in $events; do
+        printf '%s\t%s\0' "$datetimes[$event]" "$history[$event]"
+    done >"$file"
+}
+
+ezf-cd-widget() {
+    local query=${LBUFFER##*[[:space:]]}
+    local start=$((${#LBUFFER} - ${#query}))
+    query=${query#\"}
+    query=${query#\'}
+
+    local selection
+    if IFS= read -r -d '' selection \
+            < <(__ezf-call directory "$PWD" "$query"); then
+        builtin cd -- "$selection" || return
+        LBUFFER=${LBUFFER[1,start]}
+        zle reset-prompt
+    fi
+}
+
+if [[ -o interactive ]]; then
+    zle -N ezf-file-widget
+    zle -N ezf-history-widget
+    zle -N ezf-cd-widget
+    bindkey -M emacs '^T' ezf-file-widget
+    bindkey -M emacs '^R' ezf-history-widget
+    bindkey -M emacs '^[c' ezf-cd-widget
+    bindkey -M viins '^T' ezf-file-widget
+    bindkey -M viins '^R' ezf-history-widget
+    bindkey -M viins '^[c' ezf-cd-widget
+fi
