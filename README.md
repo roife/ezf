@@ -66,7 +66,7 @@ cutoff.
 `ezf-define-source` registers a function that selects a candidate.
 `ezf-define-widget` combines a source with an optional candidate action that
 turns the selected display candidate into the value returned to the shell.
-The built-in generic, file, directory, and history selectors use the same API.
+Interactive shell selectors use dispatcher sources and structured actions.
 Multiple widgets can reuse one source with different actions.
 
 ```elisp
@@ -136,6 +136,9 @@ Sourcing a frontend installs these bindings in an interactive shell:
 | `Ctrl-R` | Search shell history and replace the current command line |
 | `Alt-C` | Select a directory and change into it |
 | `Alt-X` | Select from all enabled dispatcher sources |
+
+`Ctrl-T`, `Ctrl-R`, and `Alt-C` enter the same dispatcher initially narrowed
+to Files, History, and Directories respectively.
 
 The bindings intentionally replace the shells' existing bindings for those
 keys. Edit the final binding block in the frontend if different keys are

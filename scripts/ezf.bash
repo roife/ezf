@@ -159,6 +159,7 @@ __ezf_action() {
 }
 
 ezf_dispatch_widget() {
+    local narrow=${1-} history_file=${2-}
     local before query start
     local -a completions response
     before=${READLINE_LINE:0:READLINE_POINT}
@@ -166,38 +167,30 @@ ezf_dispatch_widget() {
     start=$((READLINE_POINT - ${#query}))
     query=${query#\"}
     query=${query#\'}
+    [[ $narrow == h ]] && query=$READLINE_LINE
 
-    readarray -d '' -t completions \
-        < <(__ezf_completions "$READLINE_LINE" "$READLINE_POINT" "$query")
+    if [[ -z $narrow ]]; then
+        readarray -d '' -t completions \
+            < <(__ezf_completions "$READLINE_LINE" "$READLINE_POINT" "$query")
+    fi
 
     readarray -d '' -t response \
         < <(__ezf_call dispatch bash "$PWD" "$READLINE_LINE" \
-            "$READLINE_POINT" "$query" "${completions[@]}")
+            "$READLINE_POINT" "$query" "$narrow" "$history_file" \
+            "${completions[@]}")
     ((${#response[@]})) || return
     __ezf_action "${response[0]}" "${response[1]}" "$start"
 }
 
 ezf_file_widget() {
-    local before query start selection
-    before=${READLINE_LINE:0:READLINE_POINT}
-    query=${before##*[[:space:]]}
-    start=$((READLINE_POINT - ${#query}))
-    query=${query#\"}
-    query=${query#\'}
-
-    if __ezf_select_one selection file "$PWD" "$query"; then
-        __ezf_action insert "$selection" "$start"
-    fi
+    ezf_dispatch_widget f
 }
 
 ezf_history_widget() {
-    local history_file selection
+    local history_file
     history_file=$(mktemp /tmp/ezf-history.XXXXXXXX)
     __ezf_write_history "$history_file"
-
-    if __ezf_select_one selection history "$history_file" "$READLINE_LINE"; then
-        __ezf_action replace "$selection" 0
-    fi
+    ezf_dispatch_widget h "$history_file"
     rm -f -- "$history_file"
 }
 
@@ -231,16 +224,7 @@ __ezf_write_history() {
 }
 
 ezf_cd_widget() {
-    local before query start selection
-    before=${READLINE_LINE:0:READLINE_POINT}
-    query=${before##*[[:space:]]}
-    start=$((READLINE_POINT - ${#query}))
-    query=${query#\"}
-    query=${query#\'}
-
-    if __ezf_select_one selection directory "$PWD" "$query"; then
-        __ezf_action cd "$selection" "$start"
-    fi
+    ezf_dispatch_widget d
 }
 
 if [[ $- == *i* ]]; then

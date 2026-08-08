@@ -120,41 +120,34 @@ __ezf-action() {
 }
 
 ezf-dispatch-widget() {
+    local narrow=${1-} history_file=${2-}
     local query=${LBUFFER##*[[:space:]]}
     local start=$((${#LBUFFER} - ${#query}))
     query=${query#\"}
     query=${query#\'}
+    [[ $narrow == h ]] && query=$BUFFER
 
-    zle ezf-native-complete
+    local -a completions
+    if [[ -z $narrow ]]; then
+        zle ezf-native-complete
+        completions=("${__ezf_completion_matches[@]}")
+    fi
 
     local output=$(__ezf-call dispatch zsh "$PWD" "$BUFFER" "$CURSOR" \
-        "$query" "${__ezf_completion_matches[@]}")
+        "$query" "$narrow" "$history_file" "${completions[@]}")
     [[ -n $output ]] || return
     local -a response=("${(@0)output[1,-2]}")
     __ezf-action "$response[1]" "$response[2]" "$start"
 }
 
 ezf-file-widget() {
-    local query=${LBUFFER##*[[:space:]]}
-    local start=$((${#LBUFFER} - ${#query}))
-    query=${query#\"}
-    query=${query#\'}
-
-    local selection
-    if IFS= read -r -d '' selection < <(__ezf-call file "$PWD" "$query"); then
-        __ezf-action insert "$selection" "$start"
-    fi
+    ezf-dispatch-widget f
 }
 
 ezf-history-widget() {
     local history_file=$(mktemp /tmp/ezf-history.XXXXXXXX)
     __ezf-write-history "$history_file"
-
-    local selection
-    if IFS= read -r -d '' selection \
-            < <(__ezf-call history "$history_file" "$BUFFER"); then
-        __ezf-action replace "$selection" 0
-    fi
+    ezf-dispatch-widget h "$history_file"
     rm -f -- "$history_file"
 }
 
@@ -179,16 +172,7 @@ __ezf-write-history() {
 }
 
 ezf-cd-widget() {
-    local query=${LBUFFER##*[[:space:]]}
-    local start=$((${#LBUFFER} - ${#query}))
-    query=${query#\"}
-    query=${query#\'}
-
-    local selection
-    if IFS= read -r -d '' selection \
-            < <(__ezf-call directory "$PWD" "$query"); then
-        __ezf-action cd "$selection" "$start"
-    fi
+    ezf-dispatch-widget d
 }
 
 if [[ -o interactive ]]; then

@@ -82,44 +82,36 @@ function __ezf-action
 end
 
 function ezf-dispatch-widget --description 'Select from all ezf sources'
+    set -l narrow ''
+    set -l history_file ''
+    set -q argv[1]; and set narrow $argv[1]
+    set -q argv[2]; and set history_file $argv[2]
     set -l line (commandline)
     set -l cursor (commandline -C)
     set -l query (commandline --current-token --tokens-expanded | string collect)
+    test "$narrow" = h; and set query "$line"
     set -l prefix (string sub --length $cursor "$line")
-    set -l completions (complete -C "$prefix")
+    set -l completions
+    test -z "$narrow"; and set completions (complete -C "$prefix")
     set -l response (__ezf-call dispatch fish "$PWD" "$line" \
-        $cursor "$query" $completions | string split0)
+        $cursor "$query" "$narrow" "$history_file" $completions | string split0)
     set -q response[1]; and __ezf-action "$response[1]" "$response[2]"
 end
 
 function ezf-file-widget --description 'Paste a selected path onto the command line'
-    set -l query (commandline --current-token --tokens-expanded | string collect)
-    set -l selection (__ezf-call file "$PWD" "$query" | string split0)
-
-    if set -q selection[1]
-        __ezf-action insert "$selection[1]"
-    end
+    ezf-dispatch-widget f
 end
 
 function ezf-history-widget --description 'Paste a selected history entry onto the command line'
     set -l history_file (mktemp /tmp/ezf-history.XXXXXXXX)
     set -l time_format (printf '%%Y-%%m-%%d %%H:%%M:%%S\t')
     builtin history --show-time="$time_format" --null >$history_file
-    set -l selection (__ezf-call history "$history_file" (commandline) | string split0)
+    ezf-dispatch-widget h $history_file
     rm -f -- $history_file
-
-    if set -q selection[1]
-        __ezf-action replace "$selection[1]"
-    end
 end
 
 function ezf-cd-widget --description 'Change into a selected directory'
-    set -l query (commandline --current-token --tokens-expanded | string collect)
-    set -l selection (__ezf-call directory "$PWD" "$query" | string split0)
-
-    if set -q selection[1]
-        __ezf-action cd "$selection[1]"
-    end
+    ezf-dispatch-widget d
 end
 
 if status is-interactive

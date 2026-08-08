@@ -21,9 +21,7 @@
            "2026-08-08 23:00:00\techo one\0"
            "2026-08-08 22:00:00\tfor x in a b; do\n  echo $x\ndone\0"))))
     (should (= (length candidates) 2))
-    (should (equal (mapcar (lambda (candidate)
-                             (get-text-property 0 'consult--candidate candidate))
-                           candidates)
+    (should (equal (mapcar #'cdr candidates)
                    '("for x in a b; do\n  echo $x\ndone" "echo one")))))
 
 (ert-deftest ezf-history-candidates-filter-and-order-by-frequency ()
@@ -33,8 +31,7 @@
     (should
      (equal
       (mapcar
-       (lambda (candidate)
-         (get-text-property 0 'consult--candidate candidate))
+       #'cdr
        (ezf--history-candidates
         (concat "3\techo a\0" "2\techo b\0" "1\techo b\0"
                 "0\tskip this\0")))
@@ -50,13 +47,12 @@
             :count 2))))
     (should (string-match-p
              "\\`[0-9]\\{4\\}-[0-9]\\{2\\}-[0-9]\\{2\\} [0-9:]\\{8\\} for x"
-             candidate))
-    (should (string-match-p " ↳ " candidate))
-    (should (string-suffix-p " ×2" candidate))
-    (should (eq (get-text-property 0 'face candidate)
+             (car candidate)))
+    (should (string-match-p " ↳ " (car candidate)))
+    (should (string-suffix-p " ×2" (car candidate)))
+    (should (eq (get-text-property 0 'face (car candidate))
                 'ezf-history-date-face))
-    (should (equal (get-text-property 0 'consult--candidate candidate)
-                   command))))
+    (should (equal (cdr candidate) command))))
 
 (ert-deftest ezf-source-widget-runs-candidate-action ()
   (unwind-protect
@@ -93,7 +89,7 @@
     (ezf-action-create :replace "value-custom"))))
 
 (ert-deftest ezf-dispatch-source-receives-shell-context ()
-  (let (received)
+  (let (received options)
     (unwind-protect
         (progn
           (ezf-define-dispatch-source
@@ -102,19 +98,21 @@
              (setq received context)
              '(:name "Test" :items ("value") :ezf-action :replace)))
           (cl-letf (((symbol-function 'consult--multi)
-                     (lambda (&rest _)
+                     (lambda (_sources &rest args)
+                       (setq options args)
                        '("value" :ezf-action :replace))))
             (let ((action
                    (ezf--dispatch-source
                     "fish" temporary-file-directory "echo va" "7" "va"
-                    "value\tdescription")))
+                    "f" "" "value\tdescription")))
               (should (eq (ezf-action-type action) :replace))
               (should (equal (ezf-action-value action) "value"))
               (should (equal (plist-get received :shell) "fish"))
               (should (= (plist-get received :cursor) 7))
               (should (equal (plist-get received :query) "va"))
               (should (equal (plist-get received :completions)
-                             '("value\tdescription"))))))
+                             '("value\tdescription")))
+              (should (eq (plist-get options :initial-narrow) ?f)))))
       (setq ezf-dispatch-sources
             (assoc-delete-all "test" ezf-dispatch-sources)))))
 
@@ -218,12 +216,16 @@
             (should (string-match-p "initial" (car commit)))))
       (delete-directory root t))))
 
-(ert-deftest ezf-history-widget-action-returns-raw-command ()
-  (let* ((command "echo one")
-         (candidate
-          (ezf--history-candidate
-           (ezf--history-entry-create :datetime "2026-08-09" :command command))))
-    (should (equal (ezf--history-action candidate nil) command))))
+(ert-deftest ezf-history-dispatch-source-replaces-with-raw-command ()
+  (let ((file (make-temp-file
+               "ezf-history-" nil nil "2026-08-09\techo one\0")))
+    (unwind-protect
+        (let* ((source (ezf--history-dispatch-source
+                        (list :history-file file)))
+               (item (car (plist-get source :items))))
+          (should (eq (plist-get source :ezf-action) :replace))
+          (should (equal (cdr item) "echo one")))
+      (delete-file file))))
 
 (ert-deftest ezf-async-file-source-streams-nul-delimited-candidates ()
   (let ((file (make-temp-file

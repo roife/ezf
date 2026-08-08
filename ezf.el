@@ -103,9 +103,9 @@ must return a string, an `ezf-action', or nil."
   "Register dispatcher source builder FUNCTION as NAME.
 FUNCTION receives a context plist and returns a Consult multi-source
 plist.  The context contains :shell, :directory, :line, :cursor, and
-:query, plus :completions and :git-root.  The source's :ezf-action field
-is an action keyword or a function receiving the selected candidate and
-context and returning an `ezf-action'."
+:query, plus :completions, :git-root, and :history-file.  The source's
+:ezf-action field is an action keyword or a function receiving the
+selected candidate and context and returning an `ezf-action'."
   (setf (alist-get name ezf-dispatch-sources nil nil #'equal) function))
 
 (defun ezf--candidate-value (candidate _arguments)
@@ -241,13 +241,6 @@ When DIRECTORIES-ONLY is non-nil, restrict results to directories."
                    "--follow" "--exclude=.git")
                  (when directories-only '("--type=directory")))))
     (consult--fd-make-builder '("."))))
-
-(defun ezf--fd-source (directories-only directory initial-input)
-  "Select a path below DIRECTORY, filtering from INITIAL-INPUT.
-When DIRECTORIES-ONLY is non-nil, offer only directories."
-  (let ((default-directory (file-name-as-directory directory)))
-    (consult--find (if directories-only "Directory: " "File: ")
-                   (ezf--fd-builder directories-only) initial-input)))
 
 (defun ezf--fd-dispatch-source (directories-only _context)
   "Return a dispatcher fd source.
@@ -542,17 +535,23 @@ ARGUMENTS form the Git command and TRANSFORM converts output records."
         (ezf-action-create action candidate)
       (funcall action candidate context))))
 
-(defun ezf--dispatch-source (shell directory line cursor query &rest completions)
+(defun ezf--dispatch-source (shell directory line cursor query initial-narrow
+                                   history-file &rest completions)
   "Select from dispatcher sources for SHELL in DIRECTORY.
 LINE is the current command line, CURSOR its cursor position, and QUERY
-the current shell token.  COMPLETIONS contains native shell completions."
+the initial input.  INITIAL-NARROW selects a source.  HISTORY-FILE holds
+shell history and COMPLETIONS contains native shell completions."
   (let* ((default-directory (file-name-as-directory directory))
+         (narrow (and (not (string-empty-p initial-narrow))
+                      (string-to-char initial-narrow)))
          (context (list :shell shell
                         :directory default-directory
                         :line line
                         :cursor (string-to-number cursor)
                         :query query
                         :completions completions
+                        :history-file (and (not (string-empty-p history-file))
+                                           history-file)
                         :git-root (locate-dominating-file
                                    default-directory ".git")))
          (sources
@@ -564,6 +563,7 @@ the current shell token.  COMPLETIONS contains native shell completions."
                  (consult--multi sources
                                  :prompt "Ezf: "
                                  :initial query
+                                 :initial-narrow narrow
                                  :require-match t
                                  :sort nil)))
       (ezf--dispatch-action candidate source context))))
@@ -588,9 +588,7 @@ the current shell token.  COMPLETIONS contains native shell completions."
       (put-text-property (- (length candidate) (length count))
                          (length candidate) 'face
                          'ezf-history-date-face candidate))
-    (put-text-property 0 (length candidate) 'consult--candidate
-                       command candidate)
-    candidate))
+    (cons candidate command)))
 
 (defun ezf--history-entries (string)
   "Parse, filter, and deduplicate history records from STRING."
@@ -618,32 +616,20 @@ the current shell token.  COMPLETIONS contains native shell completions."
   "Build display candidates from history records in STRING."
   (mapcar #'ezf--history-candidate (ezf--history-entries string)))
 
-(defun ezf--history-source (filename initial-input)
-  "Select a datetime-prefixed, NUL-delimited history entry from FILENAME.
-INITIAL-INPUT seeds the Consult filtering process."
-  (consult--read
-   (ezf--history-candidates (ezf--read filename))
-   :prompt "History: "
-   :lookup #'consult--lookup-member
-   :initial initial-input
-   :require-match t
-   :category 'command
-   :sort nil))
-
-(defun ezf--history-action (candidate _arguments)
-  "Return the command stored in history CANDIDATE."
-  (get-text-property 0 'consult--candidate candidate))
+(defun ezf--history-dispatch-source (context)
+  "Return a shell history source for CONTEXT."
+  (when-let* ((filename (plist-get context :history-file)))
+    `( :name "History"
+       :narrow ?h
+       :category command
+       :hidden t
+       :items ,(ezf--history-candidates (ezf--read filename))
+       :ezf-action :replace)))
 
 (ezf-define-source "generic" #'ezf--generic-source)
-(ezf-define-source "file" (apply-partially #'ezf--fd-source nil))
-(ezf-define-source "directory" (apply-partially #'ezf--fd-source t))
-(ezf-define-source "history" #'ezf--history-source)
 (ezf-define-source "dispatch" #'ezf--dispatch-source)
 
 (ezf-define-widget "generic" "generic" #'ezf--generic-action)
-(ezf-define-widget "file" "file")
-(ezf-define-widget "directory" "directory")
-(ezf-define-widget "history" "history" #'ezf--history-action)
 (ezf-define-widget "dispatch" "dispatch")
 
 (ezf-define-dispatch-source
@@ -654,6 +640,7 @@ INITIAL-INPUT seeds the Consult filtering process."
 (ezf-define-dispatch-source "git-ref" #'ezf--git-ref-source)
 (ezf-define-dispatch-source "git-commit" #'ezf--git-commit-source)
 (ezf-define-dispatch-source "git-status" #'ezf--git-status-source)
+(ezf-define-dispatch-source "history" #'ezf--history-dispatch-source)
 (ezf-define-dispatch-source
  "shell-completion" #'ezf--shell-completion-source)
 
