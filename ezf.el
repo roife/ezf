@@ -103,8 +103,9 @@ must return a string, an `ezf-action', or nil."
   "Register dispatcher source builder FUNCTION as NAME.
 FUNCTION receives a context plist and returns a Consult multi-source
 plist.  The context contains :shell, :directory, :line, :cursor, and
-:query.  The source's :ezf-action field is an action type or a function
-receiving the selected candidate and context."
+:query, plus :completion-file for native shell completions.  The
+source's :ezf-action field is an action type or a function receiving the
+selected candidate and context."
   (setf (alist-get name ezf-dispatch-sources nil nil #'equal) function))
 
 (defun ezf--candidate-value (candidate _arguments)
@@ -469,23 +470,47 @@ When DIRECTORIES-ONLY is non-nil, build a directory source."
          :items ,items
          :ezf-action insert))))
 
+(defun ezf--shell-completion-items (filename)
+  "Return shell completion candidates read from FILENAME."
+  (mapcar
+   (lambda (record)
+     (if-let* ((tab (string-search "\t" record)))
+         (cons (concat (substring record 0 tab) "  "
+                       (substring record (1+ tab)))
+               (substring record 0 tab))
+       record))
+   (split-string (ezf--read filename) "\0" t)))
+
+(defun ezf--shell-completion-source (context)
+  "Return native shell completions for CONTEXT."
+  (when-let* ((items
+               (ezf--shell-completion-items
+                (plist-get context :completion-file))))
+    `( :name "Shell completions"
+       :narrow ?s
+       :category command
+       :items ,items
+       :ezf-action insert)))
+
 (defun ezf--dispatch-action (candidate source context)
   "Build the shell action for CANDIDATE from SOURCE and CONTEXT."
   (let ((action (plist-get source :ezf-action)))
-    (if (functionp action)
-        (funcall action candidate context)
-      (ezf-action-create (or action 'insert) candidate))))
+    (if (memq action '(nil insert replace execute cd))
+        (ezf-action-create (or action 'insert) candidate)
+      (funcall action candidate context))))
 
-(defun ezf--dispatch-source (shell directory line cursor query)
+(defun ezf--dispatch-source (shell directory line cursor query completion-file)
   "Select from dispatcher sources for SHELL in DIRECTORY.
 LINE is the current command line, CURSOR its cursor position, and QUERY
-the current shell token."
+the current shell token.  COMPLETION-FILE contains native shell
+completions."
   (let* ((default-directory (file-name-as-directory directory))
          (context (list :shell shell
                         :directory default-directory
                         :line line
                         :cursor (string-to-number cursor)
-                        :query query))
+                        :query query
+                        :completion-file completion-file))
          (sources
           (delq nil
                 (mapcar (lambda (entry)
@@ -584,6 +609,8 @@ INITIAL-INPUT seeds the Consult filtering process."
 (ezf-define-dispatch-source "project-task" #'ezf--project-task-source)
 (ezf-define-dispatch-source "git-ref" #'ezf--git-ref-source)
 (ezf-define-dispatch-source "git-status" #'ezf--git-status-source)
+(ezf-define-dispatch-source
+ "shell-completion" #'ezf--shell-completion-source)
 
 (defun ezf--serialize-result (result)
   "Serialize RESULT for a shell frontend."

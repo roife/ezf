@@ -65,9 +65,15 @@ function ezf_widget --description 'Run a registered ezf widget'
 end
 
 function ezf-dispatch-widget --description 'Select from all ezf sources'
+    set -l line (commandline)
+    set -l cursor (commandline -C)
     set -l query (commandline --current-token --tokens-expanded | string collect)
-    set -l response (__ezf-call dispatch fish "$PWD" (commandline) \
-        (commandline -C) "$query" | string split0)
+    set -l completion_file (mktemp /tmp/ezf-completions.XXXXXXXX)
+    set -l prefix (string sub --length $cursor "$line")
+    complete -C "$prefix" | string join0 >$completion_file
+    set -l response (__ezf-call dispatch fish "$PWD" "$line" \
+        $cursor "$query" $completion_file | string split0)
+    rm -f -- $completion_file
     test (count $response) -eq 2; or return
 
     switch $response[1]

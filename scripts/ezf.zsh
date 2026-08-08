@@ -79,13 +79,36 @@ ezf_widget() {
     printf '%s\n' "$selection"
 }
 
+__ezf-capture-compadd() {
+    local -a matches
+    builtin compadd -O matches "$@"
+    __ezf_completion_matches+=("${matches[@]}")
+}
+
+__ezf-capture-completion() {
+    typeset -ga __ezf_completion_matches=()
+    functions[compadd]='__ezf-capture-compadd "$@"'
+    _main_complete || true
+    unfunction compadd
+    : >"$__ezf_completion_file"
+    (( ${#__ezf_completion_matches} )) &&
+        printf '%s\0' "${(u)__ezf_completion_matches[@]}" \
+            >"$__ezf_completion_file"
+}
+
 ezf-dispatch-widget() {
     local query=${LBUFFER##*[[:space:]]}
     local start=$((${#LBUFFER} - ${#query}))
     query=${query#\"}
     query=${query#\'}
 
-    local output=$(__ezf-call dispatch zsh "$PWD" "$BUFFER" "$CURSOR" "$query")
+    local completion_file=$(mktemp /tmp/ezf-completions.XXXXXXXX)
+    typeset -g __ezf_completion_file=$completion_file
+    zle ezf-native-complete
+
+    local output=$(__ezf-call dispatch zsh "$PWD" "$BUFFER" "$CURSOR" \
+        "$query" "$completion_file")
+    rm -f -- "$completion_file"
     [[ -n $output ]] || return
     local -a response=("${(@0)output[1,-2]}")
     (( $#response == 2 )) || return
@@ -180,6 +203,8 @@ ezf-cd-widget() {
 }
 
 if [[ -o interactive ]]; then
+    autoload -Uz _main_complete
+    zle -C ezf-native-complete complete-word __ezf-capture-completion
     zle -N ezf-file-widget
     zle -N ezf-history-widget
     zle -N ezf-cd-widget

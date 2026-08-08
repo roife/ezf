@@ -78,6 +78,19 @@
                  "replace\0echo one\necho two\0"))
   (should (equal (ezf--serialize-result "plain") "plain\0")))
 
+(ert-deftest ezf-dispatch-distinguishes-action-types-from-functions ()
+  (dolist (type '(insert replace execute cd))
+    (let ((action
+           (ezf--dispatch-action "value" (list :ezf-action type) nil)))
+      (should (eq (ezf-action-type action) type))
+      (should (equal (ezf-action-value action) "value"))))
+  (should
+   (equal
+    (ezf--dispatch-action
+     "value" (list :ezf-action (lambda (candidate _context)
+                                  (concat candidate "-custom"))) nil)
+    "value-custom")))
+
 (ert-deftest ezf-dispatch-source-receives-shell-context ()
   (let (received)
     (unwind-protect
@@ -92,14 +105,28 @@
                        '("value" :ezf-action replace))))
             (let ((action
                    (ezf--dispatch-source
-                    "fish" temporary-file-directory "echo va" "7" "va")))
+                    "fish" temporary-file-directory "echo va" "7" "va"
+                    null-device)))
               (should (eq (ezf-action-type action) 'replace))
               (should (equal (ezf-action-value action) "value"))
               (should (equal (plist-get received :shell) "fish"))
               (should (= (plist-get received :cursor) 7))
-              (should (equal (plist-get received :query) "va")))))
+              (should (equal (plist-get received :query) "va"))
+              (should (equal (plist-get received :completion-file)
+                             null-device)))))
       (setq ezf-dispatch-sources
             (assoc-delete-all "test" ezf-dispatch-sources)))))
+
+(ert-deftest ezf-shell-completions-preserve-descriptions-and-values ()
+  (let ((file (make-temp-file
+               "ezf-completions-" nil nil
+               "checkout\tSwitch branches\0cherry-pick\0")))
+    (unwind-protect
+        (should
+         (equal (ezf--shell-completion-items file)
+                '(("checkout  Switch branches" . "checkout")
+                  "cherry-pick")))
+      (delete-file file))))
 
 (ert-deftest ezf-project-tasks-collect-supported-project-files ()
   (let* ((root (make-temp-file "ezf-project-" t))

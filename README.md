@@ -118,6 +118,12 @@ tags, and changed files. Ref candidates include their hash, commit date, and
 subject. Changed-file candidates preserve rename information and insert paths
 relative to the shell's current directory.
 
+The Shell completions source reuses the active shell's own completion state.
+Fish descriptions are shown beside their values, Bash programmable-completion
+functions run in the current shell, and Zsh candidates are captured from its
+active ZLE completion system. Selecting a completion replaces the current
+token using the frontend's native quoting rules.
+
 ## Shell widgets
 
 Sourcing a frontend installs these bindings in an interactive shell:

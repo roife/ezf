@@ -89,8 +89,53 @@ ezf_widget() {
     printf '%s\n' "$selection"
 }
 
+__ezf_write_completions() {
+    local file=$1 line=$2 point=$3 query=$4
+    local prefix command previous spec function action candidate
+    local COMP_LINE=$line COMP_POINT=$point COMP_TYPE=9 COMP_KEY=9
+    local COMP_CWORD
+    local -a COMP_WORDS COMPREPLY completions
+    local -A seen=()
+
+    prefix=${line:0:point}
+    read -r -a COMP_WORDS <<<"$prefix"
+    [[ $prefix == *[[:space:]] ]] && COMP_WORDS+=("")
+    ((${#COMP_WORDS[@]})) || COMP_WORDS=("")
+    COMP_CWORD=$((${#COMP_WORDS[@]} - 1))
+    command=${COMP_WORDS[0]-}
+    previous=${COMP_WORDS[COMP_CWORD-1]-}
+
+    if ((COMP_CWORD == 0)); then
+        mapfile -t completions < <(compgen -A command -- "$query")
+    else
+        spec=$(complete -p -- "$command" 2>/dev/null)
+        if [[ -z $spec ]] && declare -F _completion_loader >/dev/null; then
+            _completion_loader "$command" >/dev/null 2>&1
+            spec=$(complete -p -- "$command" 2>/dev/null)
+        fi
+        if [[ $spec =~ -F[[:space:]]+([^[:space:]]+) ]]; then
+            function=${BASH_REMATCH[1]}
+            "$function" "$command" "$query" "$previous" >/dev/null 2>&1
+            completions=("${COMPREPLY[@]}")
+        elif [[ $spec =~ -A[[:space:]]+([^[:space:]]+) ]]; then
+            action=${BASH_REMATCH[1]}
+            mapfile -t completions < <(compgen -A "$action" -- "$query")
+        else
+            mapfile -t completions < <(compgen -f -- "$query")
+        fi
+    fi
+
+    : >"$file"
+    for candidate in "${completions[@]}"; do
+        if [[ -n $candidate && -z ${seen[$candidate]+x} ]]; then
+            printf '%s\0' "$candidate" >>"$file"
+            seen[$candidate]=1
+        fi
+    done
+}
+
 ezf_dispatch_widget() {
-    local before query start action value quoted replacement
+    local before query start action value quoted replacement completion_file
     local -a response
     before=${READLINE_LINE:0:READLINE_POINT}
     query=${before##*[[:space:]]}
@@ -98,9 +143,14 @@ ezf_dispatch_widget() {
     query=${query#\"}
     query=${query#\'}
 
+    completion_file=$(mktemp /tmp/ezf-completions.XXXXXXXX)
+    __ezf_write_completions \
+        "$completion_file" "$READLINE_LINE" "$READLINE_POINT" "$query"
+
     readarray -d '' -t response \
         < <(__ezf_call dispatch bash "$PWD" "$READLINE_LINE" \
-            "$READLINE_POINT" "$query")
+            "$READLINE_POINT" "$query" "$completion_file")
+    rm -f -- "$completion_file"
     ((${#response[@]} == 2)) || return
     action=${response[0]}
     value=${response[1]}
