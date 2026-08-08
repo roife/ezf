@@ -58,5 +58,26 @@
     (should (equal (get-text-property 0 'consult--candidate candidate)
                    command))))
 
+(ert-deftest ezf-source-widget-runs-candidate-action ()
+  (unwind-protect
+      (progn
+        (ezf-define-source
+         "test-source" (lambda (prefix) (concat prefix "-candidate")))
+        (ezf-define-widget
+         "test-widget" "test-source"
+         (lambda (candidate arguments)
+           (concat candidate ":" (car arguments))))
+        (should (equal (ezf--run-widget "test-widget" '("value"))
+                       "value-candidate:value")))
+    (remhash "test-widget" ezf-widgets)
+    (remhash "test-source" ezf-sources)))
+
+(ert-deftest ezf-history-widget-action-returns-raw-command ()
+  (let* ((command "echo one")
+         (candidate
+          (ezf--history-candidate
+           (ezf--history-entry-create :datetime "2026-08-09" :command command))))
+    (should (equal (ezf--history-action candidate nil) command))))
+
 (provide 'ezf-test)
 ;;; ezf-test.el ends here

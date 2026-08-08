@@ -53,6 +53,12 @@ function __ezf-call
     return $exit_status
 end
 
+function ezf_widget --description 'Run a registered ezf widget'
+    set -l selection (__ezf-call $argv | string split0)
+    set -q selection[1]; or return 1
+    printf '%s\n' "$selection[1]"
+end
+
 function ezf-file-widget --description 'Paste a selected path onto the command line'
     set -l query (commandline --current-token --tokens-expanded | string collect)
     set -l selection (__ezf-call file "$PWD" "$query" | string split0)

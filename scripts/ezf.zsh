@@ -67,6 +67,12 @@ __ezf-call() {
     return $exit_status
 }
 
+ezf_widget() {
+    local selection
+    IFS= read -r -d '' selection < <(__ezf-call "$@") || return
+    printf '%s\n' "$selection"
+}
+
 ezf-file-widget() {
     local query=${LBUFFER##*[[:space:]]}
     local start=$((${#LBUFFER} - ${#query}))

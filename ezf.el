@@ -67,6 +67,35 @@ The function receives COMMAND and DATETIME."
                (:constructor ezf--history-entry-create))
   datetime command (count 1))
 
+(defvar ezf-sources (make-hash-table :test #'equal)
+  "Source functions registered by `ezf-define-source'.")
+
+(defvar ezf-widgets (make-hash-table :test #'equal)
+  "Source and action pairs registered by `ezf-define-widget'.")
+
+(defun ezf-define-source (name function)
+  "Register FUNCTION as candidate source NAME.
+FUNCTION receives the widget request arguments and returns a selected
+candidate, a list of selected candidates, or nil."
+  (puthash name function ezf-sources))
+
+(defun ezf-define-widget (name source &optional action)
+  "Register widget NAME using SOURCE and candidate ACTION.
+ACTION receives the source selection and the request argument list.  It
+must return the string sent back to the shell, or nil."
+  (puthash name (cons source (or action #'ezf--candidate-value)) ezf-widgets))
+
+(defun ezf--candidate-value (candidate _arguments)
+  "Return CANDIDATE unchanged, ignoring ARGUMENTS."
+  candidate)
+
+(defun ezf--run-widget (name arguments)
+  "Run widget NAME with ARGUMENTS and return its action result."
+  (let* ((widget (gethash name ezf-widgets))
+         (source (gethash (car widget) ezf-sources)))
+    (when-let* ((selection (apply source arguments)))
+      (funcall (cdr widget) selection arguments))))
+
 (defun ezf-extract-fields (candidates &optional field separator)
   "Extract FIELD from CANDIDATES and join them with SEPARATOR.
 FIELD is a zero-based column such as `1', an inclusive range such as
@@ -99,23 +128,20 @@ more horizontal whitespace characters."
       (insert-file-contents filename))
     (buffer-string)))
 
-(defun ezf (filename &optional field initial-input input-separator output-separator)
-  "Select candidates from FILENAME with `completing-read-multiple'.
+(defun ezf--generic-source (filename _field initial-input input-separator)
+  "Select candidates from FILENAME using INITIAL-INPUT and INPUT-SEPARATOR."
+  (completing-read-multiple
+   "Pick a candidate: "
+   (split-string (ezf--read filename)
+                 (if (string= input-separator "nul") "\0" "\n")
+                 t)
+   nil t initial-input))
 
-If FIELD is non-nil, return only that zero-based column or inclusive
-column range from each selected line.  FIELD may be `1', `1-6', or
-`1-'.  INITIAL-INPUT seeds the minibuffer.  INPUT-SEPARATOR must be
-either `line' or `nul'; OUTPUT-SEPARATOR joins multiple selections."
-  (when-let* ((candidates
-               (completing-read-multiple
-                "Pick a candidate: "
-                (split-string (ezf--read filename)
-                              (if (string= input-separator "nul") "\0" "\n")
-                              t)
-                nil t initial-input)))
-    (ezf-extract-fields candidates field output-separator)))
+(defun ezf--generic-action (candidates arguments)
+  "Extract fields from CANDIDATES according to widget ARGUMENTS."
+  (ezf-extract-fields candidates (cadr arguments) "\0"))
 
-(defun ezf--fd (directory initial-input &optional directories-only)
+(defun ezf--fd-source (directories-only directory initial-input)
   "Select a path below DIRECTORY, filtering from INITIAL-INPUT.
 When DIRECTORIES-ONLY is non-nil, offer only directories."
   (let ((default-directory (file-name-as-directory directory))
@@ -176,17 +202,31 @@ When DIRECTORIES-ONLY is non-nil, offer only directories."
   "Build display candidates from history records in STRING."
   (mapcar #'ezf--history-candidate (ezf--history-entries string)))
 
-(defun ezf--history (filename initial-input)
+(defun ezf--history-source (filename initial-input)
   "Select a datetime-prefixed, NUL-delimited history entry from FILENAME.
 INITIAL-INPUT seeds the Consult filtering process."
   (consult--read
    (ezf--history-candidates (ezf--read filename))
    :prompt "History: "
-   :lookup #'consult--lookup-candidate
+   :lookup #'consult--lookup-member
    :initial initial-input
    :require-match t
    :category 'command
    :sort nil))
+
+(defun ezf--history-action (candidate _arguments)
+  "Return the command stored in history CANDIDATE."
+  (get-text-property 0 'consult--candidate candidate))
+
+(ezf-define-source "generic" #'ezf--generic-source)
+(ezf-define-source "file" (apply-partially #'ezf--fd-source nil))
+(ezf-define-source "directory" (apply-partially #'ezf--fd-source t))
+(ezf-define-source "history" #'ezf--history-source)
+
+(ezf-define-widget "generic" "generic" #'ezf--generic-action)
+(ezf-define-widget "file" "file")
+(ezf-define-widget "directory" "directory")
+(ezf-define-widget "history" "history" #'ezf--history-action)
 
 (defun ezf--refresh-minibuffer ()
   "Force the active Vertico minibuffer to render in a terminal frame."
@@ -209,16 +249,11 @@ INITIAL-INPUT seeds the Consult filtering process."
                            (lambda ()
                                (run-with-idle-timer
                                 0.1 nil #'ezf--refresh-minibuffer))
-                           (pcase (butlast
-                                   (split-string (ezf--read request-file) "\0"))
-                             (`("generic" ,file ,field ,query ,separator)
-                              (ezf file field query separator "\0"))
-                             (`("file" ,directory ,query)
-                              (ezf--fd directory query))
-                             (`("directory" ,directory ,query)
-                              (ezf--fd directory query t))
-                             (`("history" ,file ,query)
-                              (ezf--history file query))))
+                           (let ((request
+                                  (butlast
+                                   (split-string
+                                    (ezf--read request-file) "\0"))))
+                             (ezf--run-widget (car request) (cdr request))))
                        (quit nil))))
           (let ((coding-system-for-write 'utf-8-unix))
             (write-region (concat selection "\0") nil result-file nil 'silent)))

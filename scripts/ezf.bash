@@ -75,6 +75,12 @@ __ezf_select_one() {
     IFS= read -r -d '' target < <(__ezf_call "$@")
 }
 
+ezf_widget() {
+    local selection
+    __ezf_select_one selection "$@" || return
+    printf '%s\n' "$selection"
+}
+
 ezf_file_widget() {
     local before query start selection quoted replacement
     before=${READLINE_LINE:0:READLINE_POINT}

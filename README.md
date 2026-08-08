@@ -57,6 +57,33 @@ git branch --all | ezf --query main
 range (`1-6`), or an open range (`1-`). Multiple selections are printed one per
 line by default; `--print0` produces NUL-delimited output.
 
+## Custom sources and widgets
+
+`ezf-define-source` registers a function that selects a candidate.
+`ezf-define-widget` combines a source with an optional candidate action that
+turns the selected display candidate into the value returned to the shell.
+The built-in generic, file, directory, and history selectors use the same API.
+Multiple widgets can reuse one source with different actions.
+
+```elisp
+(ezf-define-source
+ "buffer"
+ (lambda (query)
+   (consult--read (mapcar #'buffer-name (buffer-list))
+                  :prompt "Buffer: " :initial query :require-match t)))
+
+(ezf-define-widget
+ "buffer-file" "buffer"
+ (lambda (candidate _arguments)
+   (buffer-file-name (get-buffer candidate))))
+```
+
+Every frontend exposes the same command for invoking a registered widget:
+
+```sh
+ezf_widget buffer-file emacs
+```
+
 ## Shell widgets
 
 Sourcing a frontend installs these bindings in an interactive shell:
