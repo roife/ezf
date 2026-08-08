@@ -159,11 +159,11 @@ __ezf_action() {
 }
 
 ezf_dispatch_widget() {
-    local narrow=${1-} history_file=${2-}
-    local before query start
+    local narrow=$1 history_file=$2
+    local query start
     local -a completions response
-    before=${READLINE_LINE:0:READLINE_POINT}
-    query=${before##*[[:space:]]}
+    query=${READLINE_LINE:0:READLINE_POINT}
+    query=${query##*[[:space:]]}
     start=$((READLINE_POINT - ${#query}))
     query=${query#\"}
     query=${query#\'}
@@ -187,11 +187,10 @@ ezf_file_widget() {
 }
 
 ezf_history_widget() {
-    local history_file
-    history_file=$(mktemp /tmp/ezf-history.XXXXXXXX)
+    local history_file=$(mktemp /tmp/ezf-history.XXXXXXXX)
     __ezf_write_history "$history_file"
     ezf_dispatch_widget h "$history_file"
-    rm -f -- "$history_file"
+    rm "$history_file"
 }
 
 __ezf_write_history() {

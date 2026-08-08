@@ -120,7 +120,7 @@ __ezf-action() {
 }
 
 ezf-dispatch-widget() {
-    local narrow=${1-} history_file=${2-}
+    local narrow=$1 history_file=$2
     local query=${LBUFFER##*[[:space:]]}
     local start=$((${#LBUFFER} - ${#query}))
     query=${query#\"}
@@ -148,7 +148,7 @@ ezf-history-widget() {
     local history_file=$(mktemp /tmp/ezf-history.XXXXXXXX)
     __ezf-write-history "$history_file"
     ezf-dispatch-widget h "$history_file"
-    rm -f -- "$history_file"
+    rm "$history_file"
 }
 
 __ezf-write-history() {
