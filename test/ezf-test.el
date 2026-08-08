@@ -134,6 +134,38 @@
             (should (string-prefix-p "(cd " (cdr (assoc "make build" items))))))
       (delete-directory root t))))
 
+(ert-deftest ezf-git-sources-list-refs-and-changed-files ()
+  (let ((root (make-temp-file "ezf-git-" t)))
+    (unwind-protect
+        (cl-labels
+            ((git (&rest arguments)
+               (should (= (apply #'call-process "git" nil nil nil
+                                 "-C" root arguments)
+                          0))))
+          (git "init" "-q" "-b" "main")
+          (with-temp-file (expand-file-name "tracked.txt" root)
+            (insert "initial\n"))
+          (git "add" "tracked.txt")
+          (git "-c" "user.name=Ezf" "-c" "user.email=ezf@example.com"
+               "commit" "-qm" "initial")
+          (git "branch" "feature")
+          (git "tag" "v1")
+          (rename-file (expand-file-name "tracked.txt" root)
+                       (expand-file-name "renamed.txt" root))
+          (git "add" "-A")
+          (with-temp-file (expand-file-name "untracked.txt" root)
+            (insert "new\n"))
+          (let* ((context (list :directory (file-name-as-directory root)))
+                 (refs (plist-get (ezf--git-ref-source context) :items))
+                 (files (plist-get (ezf--git-status-source context) :items)))
+            (dolist (ref '("main" "feature" "v1"))
+              (should (seq-some (lambda (item) (equal (cdr item) ref)) refs)))
+            (should (seq-some
+                     (lambda (item) (equal (cdr item) "renamed.txt")) files))
+            (should (seq-some
+                     (lambda (item) (equal (cdr item) "untracked.txt")) files))))
+      (delete-directory root t))))
+
 (ert-deftest ezf-history-widget-action-returns-raw-command ()
   (let* ((command "echo one")
          (candidate

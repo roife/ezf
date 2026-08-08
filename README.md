@@ -113,6 +113,11 @@ The Project tasks source discovers the nearest Makefile, Justfile,
 command line with the corresponding command. When invoked below the project
 root, the command runs in a subshell rooted at the project directory.
 
+Inside a Git worktree, the dispatcher also shows local branches, remote refs,
+tags, and changed files. Ref candidates include their hash, commit date, and
+subject. Changed-file candidates preserve rename information and insert paths
+relative to the shell's current directory.
+
 ## Shell widgets
 
 Sourcing a frontend installs these bindings in an interactive shell:
