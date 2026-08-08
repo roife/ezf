@@ -16,20 +16,43 @@
 (ert-deftest ezf-history-candidates-parse-datetimes-and-multiline-commands ()
   (let ((candidates
          (ezf--history-candidates
-          "2026-08-09 01:03:52\tfor x in a b; do\n  echo $x\ndone\0\techo one\0")))
+          (concat
+           "2026-08-09 01:03:52\tfor x in a b; do\n  echo $x\ndone\0"
+           "2026-08-08 23:00:00\techo one\0"
+           "2026-08-08 22:00:00\tfor x in a b; do\n  echo $x\ndone\0"))))
     (should (= (length candidates) 2))
     (should (equal (mapcar (lambda (candidate)
                              (get-text-property 0 'consult--candidate candidate))
                            candidates)
                    '("for x in a b; do\n  echo $x\ndone" "echo one")))))
 
+(ert-deftest ezf-history-candidates-filter-and-order-by-frequency ()
+  (let ((ezf-history-order 'frequency)
+        (ezf-history-filter-function
+         (lambda (command _datetime) (not (string-prefix-p "skip" command)))))
+    (should
+     (equal
+      (mapcar
+       (lambda (candidate)
+         (get-text-property 0 'consult--candidate candidate))
+       (ezf--history-candidates
+        (concat "3\techo a\0" "2\techo b\0" "1\techo b\0"
+                "0\tskip this\0")))
+      '("echo b" "echo a")))))
+
 (ert-deftest ezf-history-candidate-hides-metadata-from-selected-command ()
   (let* ((command "for x in a b; do\n  echo $x\ndone")
-         (candidate (ezf--history-candidate "2026-08-09 01:03:52" command)))
+         (candidate
+          (ezf--history-candidate
+           (ezf--history-entry-create
+            :datetime "2026-08-09 01:03:52"
+            :command command
+            :count 2))))
     (should (string-match-p
              "\\`[0-9]\\{4\\}-[0-9]\\{2\\}-[0-9]\\{2\\} [0-9:]\\{8\\} for x"
              candidate))
     (should (string-match-p " ↳ " candidate))
+    (should (string-suffix-p " ×2" candidate))
     (should (eq (get-text-property 0 'face candidate)
                 'ezf-history-date-face))
     (should (equal (get-text-property 0 'consult--candidate candidate)

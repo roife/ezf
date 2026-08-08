@@ -78,7 +78,9 @@ effective. Recorded timestamps are shown as `YYYY-MM-DD HH:MM:SS` and can be
 searched, but are never inserted into the command line. Fish timestamps are
 read through `history --show-time`; Zsh timestamps include `EXTENDED_HISTORY`
 and `SHARE_HISTORY` records; Bash timestamps are shown when its history contains
-them.
+them. Exact duplicate commands are collapsed into their newest entry and shown
+with a repetition count. Set `ezf-history-order` to `frequency` to rank repeated
+commands first, or customize `ezf-history-filter-function` to omit entries.
 
 ## Testing
 

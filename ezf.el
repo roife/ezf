@@ -36,6 +36,7 @@
 
 ;;; Code:
 
+(require 'cl-lib)
 (require 'seq)
 (require 'subr-x)
 (require 'consult)
@@ -49,6 +50,22 @@
   '((t :inherit font-lock-comment-face))
   "Face used for dates in shell history candidates."
   :group 'ezf)
+
+(defcustom ezf-history-order 'recent
+  "Order used for deduplicated shell history."
+  :type '(choice (const :tag "Most recent first" recent)
+                 (const :tag "Most frequent first" frequency))
+  :group 'ezf)
+
+(defcustom ezf-history-filter-function #'always
+  "Function deciding which shell history entries to keep.
+The function receives COMMAND and DATETIME."
+  :type 'function
+  :group 'ezf)
+
+(cl-defstruct (ezf--history-entry
+               (:constructor ezf--history-entry-create))
+  datetime command (count 1))
 
 (defun ezf-extract-fields (candidates &optional field separator)
   "Extract FIELD from CANDIDATES and join them with SEPARATOR.
@@ -109,32 +126,55 @@ When DIRECTORIES-ONLY is non-nil, offer only directories."
     (consult--find (if directories-only "Directory: " "File: ")
                    (consult--fd-make-builder '(".")) initial-input)))
 
-(defun ezf--history-candidate (datetime command)
-  "Return a display candidate for DATETIME and COMMAND."
-  (let* ((date (and (not (string-empty-p datetime))
+(defun ezf--history-candidate (entry)
+  "Return a display candidate for history ENTRY."
+  (let* ((datetime (ezf--history-entry-datetime entry))
+         (command (ezf--history-entry-command entry))
+         (date (and (not (string-empty-p datetime))
                     (concat datetime " ")))
+         (count (and (> (ezf--history-entry-count entry) 1)
+                     (format " ×%d" (ezf--history-entry-count entry))))
          (candidate
           (concat date (if (string-search "\n" command)
                            (string-replace "\n" " ↳ " command)
-                         command))))
+                         command)
+                  count)))
     (when date
       (put-text-property 0 (length date) 'face
+                         'ezf-history-date-face candidate))
+    (when count
+      (put-text-property (- (length candidate) (length count))
+                         (length candidate) 'face
                          'ezf-history-date-face candidate))
     (put-text-property 0 (length candidate) 'consult--candidate
                        command candidate)
     candidate))
 
-(defun ezf--history-candidates (string)
-  "Build display candidates from datetime-prefixed NUL records in STRING."
-  (let ((start 0) candidates end tab)
+(defun ezf--history-entries (string)
+  "Parse, filter, and deduplicate history records from STRING."
+  (let ((start 0)
+        (seen (make-hash-table :test #'equal))
+        entries end tab)
     (while (setq end (string-search "\0" string start))
       (setq tab (string-search "\t" string start))
-      (push (ezf--history-candidate
-             (substring string start tab)
-             (substring string (1+ tab) end))
-            candidates)
+      (let ((datetime (substring string start tab))
+            (command (substring string (1+ tab) end)))
+        (when (funcall ezf-history-filter-function command datetime)
+          (if-let* ((entry (gethash command seen)))
+              (cl-incf (ezf--history-entry-count entry))
+            (let ((entry (ezf--history-entry-create
+                          :datetime datetime :command command)))
+              (puthash command entry seen)
+              (push entry entries)))))
       (setq start (1+ end)))
-    (nreverse candidates)))
+    (setq entries (nreverse entries))
+    (if (eq ezf-history-order 'frequency)
+        (seq-sort-by #'ezf--history-entry-count #'> entries)
+      entries)))
+
+(defun ezf--history-candidates (string)
+  "Build display candidates from history records in STRING."
+  (mapcar #'ezf--history-candidate (ezf--history-entries string)))
 
 (defun ezf--history (filename initial-input)
   "Select a datetime-prefixed, NUL-delimited history entry from FILENAME.
