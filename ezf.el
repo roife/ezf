@@ -72,11 +72,19 @@ The function receives COMMAND and DATETIME."
                (:constructor ezf--history-entry-create))
   datetime command (count 1))
 
+(cl-defstruct (ezf-action
+               (:constructor ezf-action-create (type value)))
+  "A shell action returned by a dispatcher source."
+  type value)
+
 (defvar ezf-sources (make-hash-table :test #'equal)
   "Source functions registered by `ezf-define-source'.")
 
 (defvar ezf-widgets (make-hash-table :test #'equal)
   "Source and action pairs registered by `ezf-define-widget'.")
+
+(defvar ezf-dispatch-sources nil
+  "Dispatcher source builders registered by `ezf-define-dispatch-source'.")
 
 (defun ezf-define-source (name function)
   "Register FUNCTION as candidate source NAME.
@@ -87,8 +95,16 @@ candidate, a list of selected candidates, or nil."
 (defun ezf-define-widget (name source &optional action)
   "Register widget NAME using SOURCE and candidate ACTION.
 ACTION receives the source selection and the request argument list.  It
-must return the string sent back to the shell, or nil."
+must return a string, an `ezf-action', or nil."
   (puthash name (cons source (or action #'ezf--candidate-value)) ezf-widgets))
+
+(defun ezf-define-dispatch-source (name function)
+  "Register dispatcher source builder FUNCTION as NAME.
+FUNCTION receives a context plist and returns a Consult multi-source
+plist.  The context contains :shell, :directory, :line, :cursor, and
+:query.  The source's :ezf-action field is an action type or a function
+receiving the selected candidate and context."
+  (setf (alist-get name ezf-dispatch-sources nil nil #'equal) function))
 
 (defun ezf--candidate-value (candidate _arguments)
   "Return CANDIDATE unchanged, ignoring ARGUMENTS."
@@ -215,16 +231,68 @@ SEPARATOR delimits records and INITIAL-INPUT seeds the minibuffer."
   "Extract fields from CANDIDATES according to widget ARGUMENTS."
   (ezf-extract-fields candidates (cadr arguments) "\0"))
 
-(defun ezf--fd-source (directories-only directory initial-input)
-  "Select a path below DIRECTORY, filtering from INITIAL-INPUT.
-When DIRECTORIES-ONLY is non-nil, offer only directories."
-  (let ((default-directory (file-name-as-directory directory))
-        (consult-fd-args
+(defun ezf--fd-builder (directories-only)
+  "Return an fd command builder.
+When DIRECTORIES-ONLY is non-nil, restrict results to directories."
+  (let ((consult-fd-args
          (append '("fd" "--full-path" "--color=never" "--hidden"
                    "--follow" "--exclude=.git")
                  (when directories-only '("--type=directory")))))
+    (consult--fd-make-builder '("."))))
+
+(defun ezf--fd-source (directories-only directory initial-input)
+  "Select a path below DIRECTORY, filtering from INITIAL-INPUT.
+When DIRECTORIES-ONLY is non-nil, offer only directories."
+  (let ((default-directory (file-name-as-directory directory)))
     (consult--find (if directories-only "Directory: " "File: ")
-                   (consult--fd-make-builder '(".")) initial-input)))
+                   (ezf--fd-builder directories-only) initial-input)))
+
+(defun ezf--fd-dispatch-source (directories-only _context)
+  "Return a dispatcher fd source.
+When DIRECTORIES-ONLY is non-nil, build a directory source."
+  `( :name ,(if directories-only "Directories" "Files")
+     :narrow ,(if directories-only ?d ?f)
+     :category file
+     :hidden ,directories-only
+     :async ,(consult--process-collection
+              (ezf--fd-builder directories-only)
+              :min-input 0
+              :transform
+              (consult--async-map
+               (lambda (candidate)
+                 (string-remove-prefix "./" candidate)))
+              :highlight t)
+     :ezf-action ,(if directories-only 'cd 'insert)))
+
+(defun ezf--dispatch-action (candidate source context)
+  "Build the shell action for CANDIDATE from SOURCE and CONTEXT."
+  (let ((action (plist-get source :ezf-action)))
+    (if (functionp action)
+        (funcall action candidate context)
+      (ezf-action-create (or action 'insert) candidate))))
+
+(defun ezf--dispatch-source (shell directory line cursor query)
+  "Select from dispatcher sources for SHELL in DIRECTORY.
+LINE is the current command line, CURSOR its cursor position, and QUERY
+the current shell token."
+  (let* ((default-directory (file-name-as-directory directory))
+         (context (list :shell shell
+                        :directory default-directory
+                        :line line
+                        :cursor (string-to-number cursor)
+                        :query query))
+         (sources
+          (delq nil
+                (mapcar (lambda (entry)
+                          (funcall (cdr entry) context))
+                        ezf-dispatch-sources))))
+    (pcase-let ((`(,candidate . ,source)
+                 (consult--multi sources
+                                 :prompt "Ezf: "
+                                 :initial query
+                                 :require-match t
+                                 :sort nil)))
+      (ezf--dispatch-action candidate source context))))
 
 (defun ezf--history-candidate (entry)
   "Return a display candidate for history ENTRY."
@@ -296,11 +364,25 @@ INITIAL-INPUT seeds the Consult filtering process."
 (ezf-define-source "file" (apply-partially #'ezf--fd-source nil))
 (ezf-define-source "directory" (apply-partially #'ezf--fd-source t))
 (ezf-define-source "history" #'ezf--history-source)
+(ezf-define-source "dispatch" #'ezf--dispatch-source)
 
 (ezf-define-widget "generic" "generic" #'ezf--generic-action)
 (ezf-define-widget "file" "file")
 (ezf-define-widget "directory" "directory")
 (ezf-define-widget "history" "history" #'ezf--history-action)
+(ezf-define-widget "dispatch" "dispatch")
+
+(ezf-define-dispatch-source
+ "file" (apply-partially #'ezf--fd-dispatch-source nil))
+(ezf-define-dispatch-source
+ "directory" (apply-partially #'ezf--fd-dispatch-source t))
+
+(defun ezf--serialize-result (result)
+  "Serialize RESULT for a shell frontend."
+  (if (ezf-action-p result)
+      (concat (symbol-name (ezf-action-type result)) "\0"
+              (ezf-action-value result) "\0")
+    (concat result "\0")))
 
 (defun ezf--refresh-minibuffer ()
   "Force the active Vertico minibuffer to render in a terminal frame."
@@ -330,7 +412,8 @@ INITIAL-INPUT seeds the Consult filtering process."
                              (ezf--run-widget (car request) (cdr request))))
                        (quit nil))))
           (let ((coding-system-for-write 'utf-8-unix))
-            (write-region (concat selection "\0") nil result-file nil 'silent)))
+            (write-region (ezf--serialize-result selection)
+                          nil result-file nil 'silent)))
       (set-frame-parameter frame 'tab-bar-lines tab-bar-lines)
       (run-at-time 0 nil #'delete-frame frame t))))
 

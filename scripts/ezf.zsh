@@ -79,6 +79,42 @@ ezf_widget() {
     printf '%s\n' "$selection"
 }
 
+ezf-dispatch-widget() {
+    local query=${LBUFFER##*[[:space:]]}
+    local start=$((${#LBUFFER} - ${#query}))
+    query=${query#\"}
+    query=${query#\'}
+
+    local output=$(__ezf-call dispatch zsh "$PWD" "$BUFFER" "$CURSOR" "$query")
+    [[ -n $output ]] || return
+    local -a response=("${(@0)output[1,-2]}")
+    (( $#response == 2 )) || return
+
+    case $response[1] in
+        insert)
+            local suffix=' '
+            [[ $RBUFFER == [[:space:]]* ]] && suffix=
+            LBUFFER="${LBUFFER[1,start]}${(q)response[2]}${suffix}"
+            ;;
+        replace)
+            BUFFER=$response[2]
+            CURSOR=${#BUFFER}
+            ;;
+        execute)
+            BUFFER=$response[2]
+            CURSOR=${#BUFFER}
+            zle accept-line
+            return
+            ;;
+        cd)
+            builtin cd -- "$response[2]" || return
+            LBUFFER=${LBUFFER[1,start]}
+            zle reset-prompt
+            ;;
+    esac
+    zle redisplay
+}
+
 ezf-file-widget() {
     local query=${LBUFFER##*[[:space:]]}
     local start=$((${#LBUFFER} - ${#query}))
@@ -147,10 +183,13 @@ if [[ -o interactive ]]; then
     zle -N ezf-file-widget
     zle -N ezf-history-widget
     zle -N ezf-cd-widget
+    zle -N ezf-dispatch-widget
     bindkey -M emacs '^T' ezf-file-widget
     bindkey -M emacs '^R' ezf-history-widget
     bindkey -M emacs '^[c' ezf-cd-widget
+    bindkey -M emacs '^[x' ezf-dispatch-widget
     bindkey -M viins '^T' ezf-file-widget
     bindkey -M viins '^R' ezf-history-widget
     bindkey -M viins '^[c' ezf-cd-widget
+    bindkey -M viins '^[x' ezf-dispatch-widget
 fi

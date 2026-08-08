@@ -72,6 +72,35 @@
     (remhash "test-widget" ezf-widgets)
     (remhash "test-source" ezf-sources)))
 
+(ert-deftest ezf-structured-action-serializes-type-and-value ()
+  (should (equal (ezf--serialize-result
+                  (ezf-action-create 'replace "echo one\necho two"))
+                 "replace\0echo one\necho two\0"))
+  (should (equal (ezf--serialize-result "plain") "plain\0")))
+
+(ert-deftest ezf-dispatch-source-receives-shell-context ()
+  (let (received)
+    (unwind-protect
+        (progn
+          (ezf-define-dispatch-source
+           "test"
+           (lambda (context)
+             (setq received context)
+             '(:name "Test" :items ("value") :ezf-action replace)))
+          (cl-letf (((symbol-function 'consult--multi)
+                     (lambda (&rest _)
+                       '("value" :ezf-action replace))))
+            (let ((action
+                   (ezf--dispatch-source
+                    "fish" temporary-file-directory "echo va" "7" "va")))
+              (should (eq (ezf-action-type action) 'replace))
+              (should (equal (ezf-action-value action) "value"))
+              (should (equal (plist-get received :shell) "fish"))
+              (should (= (plist-get received :cursor) 7))
+              (should (equal (plist-get received :query) "va")))))
+      (setq ezf-dispatch-sources
+            (assoc-delete-all "test" ezf-dispatch-sources)))))
+
 (ert-deftest ezf-history-widget-action-returns-raw-command ()
   (let* ((command "echo one")
          (candidate

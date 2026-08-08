@@ -88,6 +88,26 @@ Every frontend exposes the same command for invoking a registered widget:
 ezf_widget buffer-file emacs
 ```
 
+Dispatcher sources appear together in the `Alt-X` palette. Source builders
+receive the current shell context and return a Consult multi-source plist. The
+`:ezf-action` field controls how the selected value is applied by the shell.
+
+```elisp
+(ezf-define-dispatch-source
+ "example"
+ (lambda (context)
+   `(:name "Example"
+     :narrow ?e
+     :category command
+     :items (("Show project" . ,(plist-get context :directory)))
+     :ezf-action insert)))
+```
+
+The supported actions are `insert`, which replaces the current shell token;
+`replace`, which replaces the command line; `execute`, which runs a command;
+and `cd`, which changes directory. Dispatcher responses encode the action and
+value as two NUL-delimited fields.
+
 ## Shell widgets
 
 Sourcing a frontend installs these bindings in an interactive shell:
@@ -97,6 +117,7 @@ Sourcing a frontend installs these bindings in an interactive shell:
 | `Ctrl-T` | Select a file or directory and insert its shell-escaped path |
 | `Ctrl-R` | Search shell history and replace the current command line |
 | `Alt-C` | Select a directory and change into it |
+| `Alt-X` | Select from all enabled dispatcher sources |
 
 The bindings intentionally replace the shells' existing bindings for those
 keys. Edit the final binding block in the frontend if different keys are

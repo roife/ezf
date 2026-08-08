@@ -89,6 +89,51 @@ ezf_widget() {
     printf '%s\n' "$selection"
 }
 
+ezf_dispatch_widget() {
+    local before query start action value quoted replacement
+    local -a response
+    before=${READLINE_LINE:0:READLINE_POINT}
+    query=${before##*[[:space:]]}
+    start=$((READLINE_POINT - ${#query}))
+    query=${query#\"}
+    query=${query#\'}
+
+    readarray -d '' -t response \
+        < <(__ezf_call dispatch bash "$PWD" "$READLINE_LINE" \
+            "$READLINE_POINT" "$query")
+    ((${#response[@]} == 2)) || return
+    action=${response[0]}
+    value=${response[1]}
+
+    case $action in
+        insert)
+            printf -v quoted '%q' "$value"
+            if [[ ${READLINE_LINE:READLINE_POINT:1} == [[:space:]] ]]; then
+                replacement=$quoted
+            else
+                replacement="$quoted "
+            fi
+            READLINE_LINE="${READLINE_LINE:0:start}${replacement}${READLINE_LINE:READLINE_POINT}"
+            READLINE_POINT=$((start + ${#replacement}))
+            ;;
+        replace)
+            READLINE_LINE=$value
+            READLINE_POINT=${#READLINE_LINE}
+            ;;
+        execute)
+            READLINE_LINE=
+            READLINE_POINT=0
+            builtin history -s "$value"
+            builtin eval "$value"
+            ;;
+        cd)
+            builtin cd -- "$value" || return
+            READLINE_LINE="${READLINE_LINE:0:start}${READLINE_LINE:READLINE_POINT}"
+            READLINE_POINT=$start
+            ;;
+    esac
+}
+
 ezf_file_widget() {
     local before query start selection quoted replacement
     before=${READLINE_LINE:0:READLINE_POINT}
@@ -169,4 +214,5 @@ if [[ $- == *i* ]]; then
     bind -x '"\C-t":ezf_file_widget'
     bind -x '"\C-r":ezf_history_widget'
     bind -x '"\ec":ezf_cd_widget'
+    bind -x '"\ex":ezf_dispatch_widget'
 fi
