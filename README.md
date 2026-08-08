@@ -114,9 +114,10 @@ command line with the corresponding command. When invoked below the project
 root, the command runs in a subshell rooted at the project directory.
 
 Inside a Git worktree, the dispatcher also shows local branches, remote refs,
-tags, and changed files. Ref candidates include their hash, commit date, and
-subject. Changed-file candidates preserve rename information and insert paths
-relative to the shell's current directory.
+tags, commits, and changed files. Ref candidates include their hash, commit
+date, and subject. Commit candidates stream asynchronously from all refs and
+insert their short hash; narrow with `< c`. Changed-file candidates preserve
+rename information and insert paths relative to the shell's current directory.
 
 The Shell completions source reuses the active shell's own completion state.
 Fish descriptions are shown beside their values, Bash programmable-completion

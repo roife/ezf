@@ -158,7 +158,7 @@
             (should (string-prefix-p "(cd " (cdr (assoc "make build" items))))))
       (delete-directory root t))))
 
-(ert-deftest ezf-git-sources-list-refs-and-changed-files ()
+(ert-deftest ezf-git-sources-list-refs-commits-and-changed-files ()
   (let ((root (make-temp-file "ezf-git-" t)))
     (unwind-protect
         (cl-labels
@@ -182,13 +182,24 @@
           (let* ((context (list :directory (file-name-as-directory root)
                                 :git-root (file-name-as-directory root)))
                  (refs (plist-get (ezf--git-ref-source context) :items))
+                 (commits (ezf--git-commit-source context))
+                 (command (funcall (ezf--git-commit-builder root) ""))
+                 (commit
+                  (ezf--git-commit-candidate
+                   (car (apply #'process-lines command))))
+                 (head (string-trim
+                        (ezf--git-output root "rev-parse" "--short" "HEAD")))
                  (files (plist-get (ezf--git-status-source context) :items)))
             (dolist (ref '("main" "feature" "v1"))
               (should (seq-some (lambda (item) (equal (cdr item) ref)) refs)))
             (should (seq-some
                      (lambda (item) (equal (cdr item) "renamed.txt")) files))
             (should (seq-some
-                     (lambda (item) (equal (cdr item) "untracked.txt")) files))))
+                     (lambda (item) (equal (cdr item) "untracked.txt")) files))
+            (should (plist-get commits :async))
+            (should (member "--all" command))
+            (should (equal (cdr commit) head))
+            (should (string-match-p "initial" (car commit)))))
       (delete-directory root t))))
 
 (ert-deftest ezf-history-widget-action-returns-raw-command ()

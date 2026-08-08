@@ -437,6 +437,42 @@ When DIRECTORIES-ONLY is non-nil, build a directory source."
        :items ,items
        :ezf-action :insert)))
 
+(defun ezf--git-commit-builder (root)
+  "Return a Git log command builder for ROOT."
+  (lambda (_input)
+    (list "git" "-C" root "--no-pager" "log" "--all" "--no-color"
+          "--date=short" "--decorate=short"
+          "--pretty=format:%h%x09%ad%x09%D%x09%s")))
+
+(defun ezf--git-commit-candidate (record)
+  "Turn a Git log RECORD into a display candidate and hash."
+  (string-match
+   "\\`\\([^\t]+\\)\t\\([^\t]+\\)\t\\([^\t]*\\)\t\\(.*\\)\\'"
+   record)
+  (let ((hash (match-string 1 record))
+        (date (match-string 2 record))
+        (refs (match-string 3 record))
+        (subject (match-string 4 record)))
+    (cons (format "%-10s %s  %s%s"
+                  hash date
+                  (if (string-empty-p refs) "" (concat refs "  "))
+                  subject)
+          hash)))
+
+(defun ezf--git-commit-source (context)
+  "Return an asynchronous Git commit source for CONTEXT."
+  (when-let* ((root (plist-get context :git-root)))
+    `( :name "Git commits"
+       :narrow ?c
+       :category git-commit
+       :hidden t
+       :async ,(consult--process-collection
+                (ezf--git-commit-builder root)
+                :min-input 0
+                :transform (consult--async-map
+                            #'ezf--git-commit-candidate))
+       :ezf-action :insert)))
+
 (defun ezf--git-status-items (root directory)
   "Return changed-file candidates for ROOT relative to DIRECTORY."
   (let ((records
@@ -610,6 +646,7 @@ INITIAL-INPUT seeds the Consult filtering process."
  "directory" (apply-partially #'ezf--fd-dispatch-source t))
 (ezf-define-dispatch-source "project-task" #'ezf--project-task-source)
 (ezf-define-dispatch-source "git-ref" #'ezf--git-ref-source)
+(ezf-define-dispatch-source "git-commit" #'ezf--git-commit-source)
 (ezf-define-dispatch-source "git-status" #'ezf--git-status-source)
 (ezf-define-dispatch-source
  "shell-completion" #'ezf--shell-completion-source)
