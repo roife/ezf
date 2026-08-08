@@ -124,25 +124,22 @@ selected candidate and context and returning an `ezf-action'."
 FIELD is a zero-based column such as `1', an inclusive range such as
 `1-6', or an open range such as `1-'.  Columns are separated by one or
 more horizontal whitespace characters."
-  (let ((field (and field (not (string-empty-p field))
-                    (split-string field "-"))))
-    (mapconcat
-     (lambda (candidate)
-       (let ((words (split-string candidate "[[:blank:]]+" t)))
-         (pcase field
-           ('nil candidate)
-           (`(,column)
-            (nth (string-to-number column) words))
-           (`(,begin ,end)
-            (let* ((begin (string-to-number begin))
-                   (words (seq-drop words begin)))
-              (string-join
-               (if (string-empty-p end)
-                   words
-                 (seq-take words (1+ (- (string-to-number end) begin))))
-               " "))))))
-     candidates
-     (or separator " "))))
+  (let ((separator (or separator " ")))
+    (if (or (null field) (string-empty-p field))
+        (string-join candidates separator)
+      (let* ((range (split-string field "-"))
+             (begin (string-to-number (car range)))
+             (end (cadr range))
+             (count (and end (not (string-empty-p end))
+                         (1+ (- (string-to-number end) begin)))))
+        (mapconcat
+         (lambda (candidate)
+           (let ((words (split-string candidate "[[:blank:]]+" t)))
+             (if end
+                 (let ((words (seq-drop words begin)))
+                   (string-join (if count (seq-take words count) words) " "))
+               (nth begin words))))
+         candidates separator)))))
 
 (defun ezf--read (filename)
   "Read FILENAME as UTF-8 with Unix line endings."
@@ -160,38 +157,35 @@ more horizontal whitespace characters."
           ('setup
            (funcall sink 'setup)
            (funcall sink [indicator running])
-           (let ((process-adaptive-read-buffering nil))
-             (setq rest ""
-                   process
-                   (make-process
-                    :name "ezf-candidates"
-                    :connection-type 'pipe
-                    :command (list "cat" filename)
-                    :coding 'utf-8-unix
-                    :noquery t
-                    :filter
-                    (lambda (_process output)
-                      (let ((records (split-string (concat rest output)
-                                                   separator)))
-                        (if (not (cdr records))
-                            (setq rest (car records))
-                          (let ((tail records))
-                            (while (cddr tail)
-                              (setq tail (cdr tail)))
-                            (setq rest (cadr tail))
-                            (setcdr tail nil)
-                            (when-let* ((records (delete "" records)))
-                              (funcall sink records))))))
-                    :sentinel
-                    (lambda (finished _event)
-                      (when (eq finished process)
-                        (when (not (string-empty-p rest))
-                          (funcall sink (list rest)))
-                        (funcall sink
-                                 `[indicator
-                                   ,(if (= (process-exit-status finished) 0)
-                                        'finished
-                                      'failed)])))))))
+           (setq rest ""
+                 process
+                 (make-process
+                  :name "ezf-candidates"
+                  :connection-type 'pipe
+                  :command (list "cat" filename)
+                  :coding 'utf-8-unix
+                  :noquery t
+                  :filter
+                  (lambda (_process output)
+                    (let ((records (split-string (concat rest output)
+                                                 separator)))
+                      (if (not (cdr records))
+                          (setq rest (car records))
+                        (let ((tail (last records 2)))
+                          (setq rest (cadr tail))
+                          (setcdr tail nil)
+                          (when-let* ((records (delete "" records)))
+                            (funcall sink records))))))
+                  :sentinel
+                  (lambda (finished _event)
+                    (when (eq finished process)
+                      (when (not (string-empty-p rest))
+                        (funcall sink (list rest)))
+                      (funcall sink
+                               `[indicator
+                                 ,(if (= (process-exit-status finished) 0)
+                                      'finished
+                                    'failed)]))))))
           ('destroy
            (when process
              (let ((running process))
@@ -216,6 +210,15 @@ SEPARATOR delimits records and INITIAL-INPUT seeds the minibuffer."
        (lambda (string predicate action)
          (complete-with-action action (funcall table nil) string predicate))
        nil t initial-input))))
+
+(defun ezf--deferred-collection (function)
+  "Return a Consult collection loaded by FUNCTION on first input."
+  (let (loaded)
+    (consult--async-dynamic
+     (lambda (_input callback)
+       (unless loaded
+         (funcall callback (funcall function))
+         (setq loaded t))))))
 
 (defun ezf--generic-source (filename _field initial-input input-separator)
   "Select candidates from FILENAME using INITIAL-INPUT and INPUT-SEPARATOR."
@@ -383,14 +386,14 @@ When DIRECTORIES-ONLY is non-nil, build a directory source."
        tasks))))
 
 (defun ezf--project-task-source (context)
-  "Return a project task source for CONTEXT."
+  "Return an asynchronous project task source for CONTEXT."
   (let ((directory (plist-get context :directory)))
-    (when-let* ((root (ezf--project-task-root directory))
-                (items (ezf--project-tasks root directory)))
+    (when-let* ((root (ezf--project-task-root directory)))
       `( :name "Project tasks"
          :narrow ?t
          :category command
-         :items ,items
+         :async ,(ezf--deferred-collection
+                  (lambda () (ezf--project-tasks root directory)))
          :ezf-action :replace))))
 
 (defconst ezf--git-ref-arguments
@@ -483,7 +486,7 @@ ARGUMENTS form the Git command and TRANSFORM converts output records."
       (cons nil first))))
 
 (defun ezf--git-status-candidate (root directory record)
-  "Turn a Git status RECORD into a candidate relative to DIRECTORY."
+  "Turn Git status RECORD from ROOT into a candidate relative to DIRECTORY."
   (let* ((status (substring record 0 2))
          (paths (ezf--git-status-paths (substring record 3)))
          (old (car paths))
@@ -617,13 +620,15 @@ shell history and COMPLETIONS contains native shell completions."
   (mapcar #'ezf--history-candidate (ezf--history-entries string)))
 
 (defun ezf--history-dispatch-source (context)
-  "Return a shell history source for CONTEXT."
+  "Return an asynchronous shell history source for CONTEXT."
   (when-let* ((filename (plist-get context :history-file)))
     `( :name "History"
        :narrow ?h
        :category command
        :hidden t
-       :items ,(ezf--history-candidates (ezf--read filename))
+       :async ,(ezf--deferred-collection
+                (lambda ()
+                  (ezf--history-candidates (ezf--read filename))))
        :ezf-action :replace)))
 
 (ezf-define-source "generic" #'ezf--generic-source)

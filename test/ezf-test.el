@@ -5,7 +5,26 @@
 (require 'ert)
 (require 'ezf)
 
+(defun ezf-test--async-items (source input)
+  "Return items emitted by asynchronous SOURCE for INPUT."
+  (let (finished items)
+    (let ((async
+           (funcall
+            (plist-get source :async)
+            (lambda (action)
+              (pcase action
+                (`[indicator finished] (setq finished t))
+                ((pred consp) (setq items (append items action))))))))
+      (funcall async 'setup)
+      (funcall async input)
+      (while (not finished)
+        (accept-process-output nil 0.1))
+      (funcall async 'destroy))
+    items))
+
 (ert-deftest ezf-extract-fields-selects-columns-and-ranges ()
+  (should (equal (ezf-extract-fields '("zero one" "two three") nil "|")
+                 "zero one|two three"))
   (should (equal (ezf-extract-fields '("zero one two" "a b c") "1" "|")
                  "one|b"))
   (should (equal (ezf-extract-fields '("zero  one\ttwo three") "1-2")
@@ -139,11 +158,12 @@
             (insert "[package]\nname = \"example\"\n"))
           (with-temp-file (expand-file-name "Taskfile.yml" root)
             (insert "version: '3'\ntasks:\n  deploy:\n    cmds: [true]\n"))
-          (let* ((source
-                  (ezf--project-task-source
-                   (list :directory (file-name-as-directory subdirectory))))
-                 (items (plist-get source :items)))
+          (let* ((directory (file-name-as-directory subdirectory))
+                 (source (ezf--project-task-source
+                          (list :directory directory)))
+                 (items (ezf-test--async-items source "")))
             (should (equal (plist-get source :ezf-action) :replace))
+            (should (plist-get source :async))
             (should (= (length items) 10))
             (should (assoc "make build" items))
             (should (assoc "just lint" items))
@@ -222,7 +242,7 @@
     (unwind-protect
         (let* ((source (ezf--history-dispatch-source
                         (list :history-file file)))
-               (item (car (plist-get source :items))))
+               (item (car (ezf-test--async-items source "echo"))))
           (should (eq (plist-get source :ezf-action) :replace))
           (should (equal (cdr item) "echo one")))
       (delete-file file))))
