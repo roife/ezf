@@ -142,31 +142,38 @@ more horizontal whitespace characters."
           ('setup
            (funcall sink 'setup)
            (funcall sink [indicator running])
-           (setq rest ""
-                 process
-                 (make-process
-                  :name "ezf-candidates"
-                  :command (list "cat" filename)
-                  :coding 'utf-8-unix
-                  :noquery t
-                  :filter
-                  (lambda (_process output)
-                    (let* ((records (split-string (concat rest output)
-                                                  separator))
-                           (last (car (last records))))
-                      (setq rest last)
-                      (when-let* ((records (delete "" (butlast records))))
-                        (funcall sink records))))
-                  :sentinel
-                  (lambda (finished _event)
-                    (when (eq finished process)
-                      (when (not (string-empty-p rest))
-                        (funcall sink (list rest)))
-                      (funcall sink
-                               `[indicator
-                                 ,(if (= (process-exit-status finished) 0)
-                                      'finished
-                                    'failed)]))))))
+           (let ((process-adaptive-read-buffering nil))
+             (setq rest ""
+                   process
+                   (make-process
+                    :name "ezf-candidates"
+                    :connection-type 'pipe
+                    :command (list "cat" filename)
+                    :coding 'utf-8-unix
+                    :noquery t
+                    :filter
+                    (lambda (_process output)
+                      (let ((records (split-string (concat rest output)
+                                                   separator)))
+                        (if (not (cdr records))
+                            (setq rest (car records))
+                          (let ((tail records))
+                            (while (cddr tail)
+                              (setq tail (cdr tail)))
+                            (setq rest (cadr tail))
+                            (setcdr tail nil)
+                            (when-let* ((records (delete "" records)))
+                              (funcall sink records))))))
+                    :sentinel
+                    (lambda (finished _event)
+                      (when (eq finished process)
+                        (when (not (string-empty-p rest))
+                          (funcall sink (list rest)))
+                        (funcall sink
+                                 `[indicator
+                                   ,(if (= (process-exit-status finished) 0)
+                                        'finished
+                                      'failed)])))))))
           ('destroy
            (when process
              (let ((running process))
