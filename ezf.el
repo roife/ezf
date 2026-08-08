@@ -103,9 +103,9 @@ must return a string, an `ezf-action', or nil."
   "Register dispatcher source builder FUNCTION as NAME.
 FUNCTION receives a context plist and returns a Consult multi-source
 plist.  The context contains :shell, :directory, :line, :cursor, and
-:query, plus :completion-file for native shell completions.  The
-source's :ezf-action field is an action type or a function receiving the
-selected candidate and context."
+:query, plus :completions and :git-root.  The source's :ezf-action field
+is an action keyword or a function receiving the selected candidate and
+context and returning an `ezf-action'."
   (setf (alist-get name ezf-dispatch-sources nil nil #'equal) function))
 
 (defun ezf--candidate-value (candidate _arguments)
@@ -264,7 +264,7 @@ When DIRECTORIES-ONLY is non-nil, build a directory source."
                (lambda (candidate)
                  (string-remove-prefix "./" candidate)))
               :highlight t)
-     :ezf-action ,(if directories-only 'cd 'insert)))
+     :ezf-action ,(if directories-only :cd :insert)))
 
 (defconst ezf--project-task-files
   '("GNUmakefile" "makefile" "Makefile"
@@ -289,16 +289,21 @@ When DIRECTORIES-ONLY is non-nil, build a directory source."
         (push (match-string-no-properties 1) names))
       (nreverse names))))
 
+(defun ezf--command-items (program names)
+  "Return completion items invoking PROGRAM with each of NAMES."
+  (mapcar (lambda (name)
+            (let ((command (concat program " " name)))
+              (cons command command)))
+          names))
+
 (defun ezf--make-tasks (filename)
   "Return Make tasks parsed from FILENAME."
-  (mapcan
-   (lambda (targets)
-     (mapcar (lambda (target)
-               (cons (concat "make " target) (concat "make " target)))
-             (split-string targets)))
-   (ezf--matching-names
-    filename
-    "^\\([[:alnum:]_][[:alnum:]_.-]*\\(?:[ \t]+[[:alnum:]_][[:alnum:]_.-]*\\)*\\)[ \t]*:")))
+  (ezf--command-items
+   "make"
+   (mapcan #'split-string
+           (ezf--matching-names
+            filename
+            "^\\([[:alnum:]_][[:alnum:]_.-]*\\(?:[ \t]+[[:alnum:]_][[:alnum:]_.-]*\\)*\\)[ \t]*:"))))
 
 (defun ezf--just-tasks (filename)
   "Return Just tasks parsed from FILENAME."
@@ -307,7 +312,8 @@ When DIRECTORIES-ONLY is non-nil, build a directory source."
                 filename
                 "^\\([[:alpha:]_][[:alnum:]_-]*\\)\\(?:[ \t]+[^:=\n]+\\)?:")
    unless (member name '("alias" "export" "set"))
-   collect (cons (concat "just " name) (concat "just " name))))
+   collect name into names
+   finally return (ezf--command-items "just" names)))
 
 (defun ezf--package-tasks (root)
   "Return package script tasks from ROOT."
@@ -315,8 +321,7 @@ When DIRECTORIES-ONLY is non-nil, build a directory source."
          (runner (cond
                   ((file-exists-p (expand-file-name "pnpm-lock.yaml" root)) "pnpm")
                   ((file-exists-p (expand-file-name "yarn.lock" root)) "yarn")
-                  ((or (file-exists-p (expand-file-name "bun.lock" root))
-                       (file-exists-p (expand-file-name "bun.lockb" root))) "bun")
+                  ((file-exists-p (expand-file-name "bun.lock" root)) "bun")
                   (t "npm"))))
     (when (file-exists-p filename)
       (with-temp-buffer
@@ -331,8 +336,8 @@ When DIRECTORIES-ONLY is non-nil, build a directory source."
              scripts)
             (nreverse tasks)))))))
 
-(defun ezf--taskfile-tasks (filename)
-  "Return Taskfile tasks parsed from FILENAME."
+(defun ezf--taskfile-task-names (filename)
+  "Return task names parsed from Taskfile FILENAME."
   (with-temp-buffer
     (insert-file-contents filename)
     (goto-char (point-min))
@@ -343,37 +348,37 @@ When DIRECTORIES-ONLY is non-nil, build a directory source."
                     (or (looking-at-p "^[ \t]") (looking-at-p "^$")))
           (when (looking-at "^  \\([[:alnum:]_.:-]+\\):")
             (let ((name (match-string-no-properties 1)))
-              (push (cons (concat "task " name) (concat "task " name)) tasks)))
+              (push name tasks)))
           (forward-line))
         (nreverse tasks)))))
 
+(defun ezf--project-task-file (root names)
+  "Return the first file in NAMES found below ROOT."
+  (seq-find (lambda (name)
+              (file-exists-p (expand-file-name name root)))
+            names))
+
 (defun ezf--project-tasks (root directory)
   "Return task candidates for ROOT, invoked from DIRECTORY."
-  (let* ((makefile
-          (seq-find (lambda (file)
-                      (file-exists-p (expand-file-name file root)))
-                    '("GNUmakefile" "makefile" "Makefile")))
-         (justfile
-          (seq-find (lambda (file)
-                      (file-exists-p (expand-file-name file root)))
-                    '("justfile" ".justfile" "Justfile")))
-         (taskfile
-          (seq-find (lambda (file)
-                      (file-exists-p (expand-file-name file root)))
-                    '("Taskfile.yml" "Taskfile.yaml")))
+  (let* ((makefile (ezf--project-task-file
+                    root '("GNUmakefile" "makefile" "Makefile")))
+         (justfile (ezf--project-task-file
+                    root '("justfile" ".justfile" "Justfile")))
+         (taskfile (ezf--project-task-file
+                    root '("Taskfile.yml" "Taskfile.yaml")))
          (tasks
-          (delete-dups
-           (append
-            (and makefile (ezf--make-tasks (expand-file-name makefile root)))
-            (and justfile (ezf--just-tasks (expand-file-name justfile root)))
-            (ezf--package-tasks root)
-            (when (file-exists-p (expand-file-name "Cargo.toml" root))
-              (mapcar (lambda (command) (cons command command))
-                      '("cargo build" "cargo check" "cargo test"
-                        "cargo run" "cargo clippy")))
-            (and taskfile (ezf--taskfile-tasks
-                           (expand-file-name taskfile root)))))))
-    (if (file-equal-p root directory)
+          (append
+           (and makefile (ezf--make-tasks (expand-file-name makefile root)))
+           (and justfile (ezf--just-tasks (expand-file-name justfile root)))
+           (ezf--package-tasks root)
+           (when (file-exists-p (expand-file-name "Cargo.toml" root))
+             (ezf--command-items
+              "cargo" '("build" "check" "test" "run" "clippy")))
+           (and taskfile
+                (ezf--command-items
+                 "task" (ezf--taskfile-task-names
+                         (expand-file-name taskfile root)))))))
+    (if (equal root directory)
         tasks
       (mapcar
        (lambda (task)
@@ -386,18 +391,14 @@ When DIRECTORIES-ONLY is non-nil, build a directory source."
 
 (defun ezf--project-task-source (context)
   "Return a project task source for CONTEXT."
-  (when-let* ((directory (plist-get context :directory))
-              (root (ezf--project-task-root directory))
-              (items (ezf--project-tasks root directory)))
-    `( :name "Project tasks"
-       :narrow ?t
-       :category command
-       :items ,items
-       :ezf-action replace)))
-
-(defun ezf--git-root (directory)
-  "Return the Git worktree root above DIRECTORY."
-  (locate-dominating-file directory ".git"))
+  (let ((directory (plist-get context :directory)))
+    (when-let* ((root (ezf--project-task-root directory))
+                (items (ezf--project-tasks root directory)))
+      `( :name "Project tasks"
+         :narrow ?t
+         :category command
+         :items ,items
+         :ezf-action :replace))))
 
 (defun ezf--git-output (root &rest arguments)
   "Run Git with ARGUMENTS in ROOT and return its output."
@@ -428,13 +429,13 @@ When DIRECTORIES-ONLY is non-nil, build a directory source."
 
 (defun ezf--git-ref-source (context)
   "Return a Git ref source for CONTEXT."
-  (when-let* ((root (ezf--git-root (plist-get context :directory)))
+  (when-let* ((root (plist-get context :git-root))
               (items (ezf--git-ref-items root)))
     `( :name "Git refs"
        :narrow ?r
        :category git-ref
        :items ,items
-       :ezf-action insert)))
+       :ezf-action :insert)))
 
 (defun ezf--git-status-items (root directory)
   "Return changed-file candidates for ROOT relative to DIRECTORY."
@@ -462,55 +463,56 @@ When DIRECTORIES-ONLY is non-nil, build a directory source."
 (defun ezf--git-status-source (context)
   "Return a Git changed-files source for CONTEXT."
   (let ((directory (plist-get context :directory)))
-    (when-let* ((root (ezf--git-root directory))
+    (when-let* ((root (plist-get context :git-root))
                 (items (ezf--git-status-items root directory)))
       `( :name "Git changed files"
          :narrow ?g
          :category file
          :items ,items
-         :ezf-action insert))))
+         :ezf-action :insert))))
 
-(defun ezf--shell-completion-items (filename)
-  "Return shell completion candidates read from FILENAME."
-  (mapcar
-   (lambda (record)
-     (if-let* ((tab (string-search "\t" record)))
-         (cons (concat (substring record 0 tab) "  "
-                       (substring record (1+ tab)))
-               (substring record 0 tab))
-       record))
-   (split-string (ezf--read filename) "\0" t)))
+(defun ezf--shell-completion-items (records)
+  "Return shell completion candidates built from RECORDS."
+  (delete-dups
+   (mapcar
+    (lambda (record)
+      (if-let* ((tab (string-search "\t" record)))
+          (cons (concat (substring record 0 tab) "  "
+                        (substring record (1+ tab)))
+                (substring record 0 tab))
+        record))
+    records)))
 
 (defun ezf--shell-completion-source (context)
   "Return native shell completions for CONTEXT."
-  (when-let* ((items
-               (ezf--shell-completion-items
-                (plist-get context :completion-file))))
+  (when-let* ((items (ezf--shell-completion-items
+                      (plist-get context :completions))))
     `( :name "Shell completions"
        :narrow ?s
        :category command
        :items ,items
-       :ezf-action insert)))
+       :ezf-action :insert)))
 
 (defun ezf--dispatch-action (candidate source context)
   "Build the shell action for CANDIDATE from SOURCE and CONTEXT."
   (let ((action (plist-get source :ezf-action)))
-    (if (memq action '(nil insert replace execute cd))
-        (ezf-action-create (or action 'insert) candidate)
+    (if (keywordp action)
+        (ezf-action-create action candidate)
       (funcall action candidate context))))
 
-(defun ezf--dispatch-source (shell directory line cursor query completion-file)
+(defun ezf--dispatch-source (shell directory line cursor query &rest completions)
   "Select from dispatcher sources for SHELL in DIRECTORY.
 LINE is the current command line, CURSOR its cursor position, and QUERY
-the current shell token.  COMPLETION-FILE contains native shell
-completions."
+the current shell token.  COMPLETIONS contains native shell completions."
   (let* ((default-directory (file-name-as-directory directory))
          (context (list :shell shell
                         :directory default-directory
                         :line line
                         :cursor (string-to-number cursor)
                         :query query
-                        :completion-file completion-file))
+                        :completions completions
+                        :git-root (locate-dominating-file
+                                   default-directory ".git")))
          (sources
           (delq nil
                 (mapcar (lambda (entry)
@@ -615,7 +617,7 @@ INITIAL-INPUT seeds the Consult filtering process."
 (defun ezf--serialize-result (result)
   "Serialize RESULT for a shell frontend."
   (if (ezf-action-p result)
-      (concat (symbol-name (ezf-action-type result)) "\0"
+      (concat (substring (symbol-name (ezf-action-type result)) 1) "\0"
               (ezf-action-value result) "\0")
     (concat result "\0")))
 

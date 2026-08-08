@@ -100,12 +100,12 @@ receive the current shell context and return a Consult multi-source plist. The
      :narrow ?e
      :category command
      :items (("Show project" . ,(plist-get context :directory)))
-     :ezf-action insert)))
+     :ezf-action :insert)))
 ```
 
-The supported actions are `insert`, which replaces the current shell token;
-`replace`, which replaces the command line; `execute`, which runs a command;
-and `cd`, which changes directory. Dispatcher responses encode the action and
+The supported actions are `:insert`, which replaces the current shell token;
+`:replace`, which replaces the command line; `:execute`, which runs a command;
+and `:cd`, which changes directory. Dispatcher responses encode the action and
 value as two NUL-delimited fields.
 
 The Project tasks source discovers the nearest Makefile, Justfile,

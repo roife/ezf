@@ -74,12 +74,12 @@
 
 (ert-deftest ezf-structured-action-serializes-type-and-value ()
   (should (equal (ezf--serialize-result
-                  (ezf-action-create 'replace "echo one\necho two"))
+                  (ezf-action-create :replace "echo one\necho two"))
                  "replace\0echo one\necho two\0"))
   (should (equal (ezf--serialize-result "plain") "plain\0")))
 
-(ert-deftest ezf-dispatch-distinguishes-action-types-from-functions ()
-  (dolist (type '(insert replace execute cd))
+(ert-deftest ezf-dispatch-builds-static-and-custom-actions ()
+  (dolist (type '(:insert :replace :execute :cd))
     (let ((action
            (ezf--dispatch-action "value" (list :ezf-action type) nil)))
       (should (eq (ezf-action-type action) type))
@@ -88,8 +88,9 @@
    (equal
     (ezf--dispatch-action
      "value" (list :ezf-action (lambda (candidate _context)
-                                  (concat candidate "-custom"))) nil)
-    "value-custom")))
+                                  (ezf-action-create
+                                   :replace (concat candidate "-custom")))) nil)
+    (ezf-action-create :replace "value-custom"))))
 
 (ert-deftest ezf-dispatch-source-receives-shell-context ()
   (let (received)
@@ -99,34 +100,30 @@
            "test"
            (lambda (context)
              (setq received context)
-             '(:name "Test" :items ("value") :ezf-action replace)))
+             '(:name "Test" :items ("value") :ezf-action :replace)))
           (cl-letf (((symbol-function 'consult--multi)
                      (lambda (&rest _)
-                       '("value" :ezf-action replace))))
+                       '("value" :ezf-action :replace))))
             (let ((action
                    (ezf--dispatch-source
                     "fish" temporary-file-directory "echo va" "7" "va"
-                    null-device)))
-              (should (eq (ezf-action-type action) 'replace))
+                    "value\tdescription")))
+              (should (eq (ezf-action-type action) :replace))
               (should (equal (ezf-action-value action) "value"))
               (should (equal (plist-get received :shell) "fish"))
               (should (= (plist-get received :cursor) 7))
               (should (equal (plist-get received :query) "va"))
-              (should (equal (plist-get received :completion-file)
-                             null-device)))))
+              (should (equal (plist-get received :completions)
+                             '("value\tdescription"))))))
       (setq ezf-dispatch-sources
             (assoc-delete-all "test" ezf-dispatch-sources)))))
 
 (ert-deftest ezf-shell-completions-preserve-descriptions-and-values ()
-  (let ((file (make-temp-file
-               "ezf-completions-" nil nil
-               "checkout\tSwitch branches\0cherry-pick\0")))
-    (unwind-protect
-        (should
-         (equal (ezf--shell-completion-items file)
-                '(("checkout  Switch branches" . "checkout")
-                  "cherry-pick")))
-      (delete-file file))))
+  (should
+   (equal
+    (ezf--shell-completion-items
+     '("checkout\tSwitch branches" "cherry-pick" "cherry-pick"))
+    '(("checkout  Switch branches" . "checkout") "cherry-pick"))))
 
 (ert-deftest ezf-project-tasks-collect-supported-project-files ()
   (let* ((root (make-temp-file "ezf-project-" t))
@@ -148,7 +145,7 @@
                   (ezf--project-task-source
                    (list :directory (file-name-as-directory subdirectory))))
                  (items (plist-get source :items)))
-            (should (equal (plist-get source :ezf-action) 'replace))
+            (should (equal (plist-get source :ezf-action) :replace))
             (should (= (length items) 10))
             (should (assoc "make build" items))
             (should (assoc "just lint" items))
@@ -182,7 +179,8 @@
           (git "add" "-A")
           (with-temp-file (expand-file-name "untracked.txt" root)
             (insert "new\n"))
-          (let* ((context (list :directory (file-name-as-directory root)))
+          (let* ((context (list :directory (file-name-as-directory root)
+                                :git-root (file-name-as-directory root)))
                  (refs (plist-get (ezf--git-ref-source context) :items))
                  (files (plist-get (ezf--git-status-source context) :items)))
             (dolist (ref '("main" "feature" "v1"))

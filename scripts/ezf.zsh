@@ -88,12 +88,35 @@ __ezf-capture-compadd() {
 __ezf-capture-completion() {
     typeset -ga __ezf_completion_matches=()
     functions[compadd]='__ezf-capture-compadd "$@"'
-    _main_complete || true
+    _main_complete
     unfunction compadd
-    : >"$__ezf_completion_file"
-    (( ${#__ezf_completion_matches} )) &&
-        printf '%s\0' "${(u)__ezf_completion_matches[@]}" \
-            >"$__ezf_completion_file"
+}
+
+__ezf-action() {
+    local action=$1 value=$2 start=$3 suffix=' '
+
+    case $action in
+        insert)
+            [[ $RBUFFER == [[:space:]]* ]] && suffix=
+            LBUFFER="${LBUFFER[1,start]}${(q)value}${suffix}"
+            ;;
+        replace)
+            BUFFER=$value
+            CURSOR=${#BUFFER}
+            ;;
+        execute)
+            BUFFER=$value
+            CURSOR=${#BUFFER}
+            zle accept-line
+            return
+            ;;
+        cd)
+            builtin cd -- "$value" || return
+            LBUFFER=${LBUFFER[1,start]}
+            zle reset-prompt
+            ;;
+    esac
+    zle redisplay
 }
 
 ezf-dispatch-widget() {
@@ -102,40 +125,13 @@ ezf-dispatch-widget() {
     query=${query#\"}
     query=${query#\'}
 
-    local completion_file=$(mktemp /tmp/ezf-completions.XXXXXXXX)
-    typeset -g __ezf_completion_file=$completion_file
     zle ezf-native-complete
 
     local output=$(__ezf-call dispatch zsh "$PWD" "$BUFFER" "$CURSOR" \
-        "$query" "$completion_file")
-    rm -f -- "$completion_file"
+        "$query" "${__ezf_completion_matches[@]}")
     [[ -n $output ]] || return
     local -a response=("${(@0)output[1,-2]}")
-    (( $#response == 2 )) || return
-
-    case $response[1] in
-        insert)
-            local suffix=' '
-            [[ $RBUFFER == [[:space:]]* ]] && suffix=
-            LBUFFER="${LBUFFER[1,start]}${(q)response[2]}${suffix}"
-            ;;
-        replace)
-            BUFFER=$response[2]
-            CURSOR=${#BUFFER}
-            ;;
-        execute)
-            BUFFER=$response[2]
-            CURSOR=${#BUFFER}
-            zle accept-line
-            return
-            ;;
-        cd)
-            builtin cd -- "$response[2]" || return
-            LBUFFER=${LBUFFER[1,start]}
-            zle reset-prompt
-            ;;
-    esac
-    zle redisplay
+    __ezf-action "$response[1]" "$response[2]" "$start"
 }
 
 ezf-file-widget() {
@@ -146,11 +142,8 @@ ezf-file-widget() {
 
     local selection
     if IFS= read -r -d '' selection < <(__ezf-call file "$PWD" "$query"); then
-        local suffix=' '
-        [[ $RBUFFER == [[:space:]]* ]] && suffix=
-        LBUFFER="${LBUFFER[1,start]}${(q)selection}${suffix}"
+        __ezf-action insert "$selection" "$start"
     fi
-    zle redisplay
 }
 
 ezf-history-widget() {
@@ -160,11 +153,9 @@ ezf-history-widget() {
     local selection
     if IFS= read -r -d '' selection \
             < <(__ezf-call history "$history_file" "$BUFFER"); then
-        BUFFER=$selection
-        CURSOR=${#BUFFER}
+        __ezf-action replace "$selection" 0
     fi
     rm -f -- "$history_file"
-    zle redisplay
 }
 
 __ezf-write-history() {
@@ -196,9 +187,7 @@ ezf-cd-widget() {
     local selection
     if IFS= read -r -d '' selection \
             < <(__ezf-call directory "$PWD" "$query"); then
-        builtin cd -- "$selection" || return
-        LBUFFER=${LBUFFER[1,start]}
-        zle reset-prompt
+        __ezf-action cd "$selection" "$start"
     fi
 }
 

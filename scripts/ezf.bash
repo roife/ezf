@@ -89,13 +89,12 @@ ezf_widget() {
     printf '%s\n' "$selection"
 }
 
-__ezf_write_completions() {
-    local file=$1 line=$2 point=$3 query=$4
+__ezf_completions() {
+    local line=$1 point=$2 query=$3
     local prefix command previous spec function action candidate
     local COMP_LINE=$line COMP_POINT=$point COMP_TYPE=9 COMP_KEY=9
     local COMP_CWORD
     local -a COMP_WORDS COMPREPLY completions
-    local -A seen=()
 
     prefix=${line:0:point}
     read -r -a COMP_WORDS <<<"$prefix"
@@ -125,46 +124,21 @@ __ezf_write_completions() {
         fi
     fi
 
-    : >"$file"
     for candidate in "${completions[@]}"; do
-        if [[ -n $candidate && -z ${seen[$candidate]+x} ]]; then
-            printf '%s\0' "$candidate" >>"$file"
-            seen[$candidate]=1
-        fi
+        [[ -n $candidate ]] && printf '%s\0' "$candidate"
     done
 }
 
-ezf_dispatch_widget() {
-    local before query start action value quoted replacement completion_file
-    local -a response
-    before=${READLINE_LINE:0:READLINE_POINT}
-    query=${before##*[[:space:]]}
-    start=$((READLINE_POINT - ${#query}))
-    query=${query#\"}
-    query=${query#\'}
-
-    completion_file=$(mktemp /tmp/ezf-completions.XXXXXXXX)
-    __ezf_write_completions \
-        "$completion_file" "$READLINE_LINE" "$READLINE_POINT" "$query"
-
-    readarray -d '' -t response \
-        < <(__ezf_call dispatch bash "$PWD" "$READLINE_LINE" \
-            "$READLINE_POINT" "$query" "$completion_file")
-    rm -f -- "$completion_file"
-    ((${#response[@]} == 2)) || return
-    action=${response[0]}
-    value=${response[1]}
+__ezf_action() {
+    local action=$1 value=$2 start=$3 quoted suffix=' '
 
     case $action in
         insert)
             printf -v quoted '%q' "$value"
-            if [[ ${READLINE_LINE:READLINE_POINT:1} == [[:space:]] ]]; then
-                replacement=$quoted
-            else
-                replacement="$quoted "
-            fi
-            READLINE_LINE="${READLINE_LINE:0:start}${replacement}${READLINE_LINE:READLINE_POINT}"
-            READLINE_POINT=$((start + ${#replacement}))
+            [[ ${READLINE_LINE:READLINE_POINT:1} == [[:space:]] ]] && suffix=
+            READLINE_LINE="${READLINE_LINE:0:start}${quoted}${suffix}"\
+"${READLINE_LINE:READLINE_POINT}"
+            READLINE_POINT=$((start + ${#quoted} + ${#suffix}))
             ;;
         replace)
             READLINE_LINE=$value
@@ -184,8 +158,27 @@ ezf_dispatch_widget() {
     esac
 }
 
+ezf_dispatch_widget() {
+    local before query start
+    local -a completions response
+    before=${READLINE_LINE:0:READLINE_POINT}
+    query=${before##*[[:space:]]}
+    start=$((READLINE_POINT - ${#query}))
+    query=${query#\"}
+    query=${query#\'}
+
+    readarray -d '' -t completions \
+        < <(__ezf_completions "$READLINE_LINE" "$READLINE_POINT" "$query")
+
+    readarray -d '' -t response \
+        < <(__ezf_call dispatch bash "$PWD" "$READLINE_LINE" \
+            "$READLINE_POINT" "$query" "${completions[@]}")
+    ((${#response[@]})) || return
+    __ezf_action "${response[0]}" "${response[1]}" "$start"
+}
+
 ezf_file_widget() {
-    local before query start selection quoted replacement
+    local before query start selection
     before=${READLINE_LINE:0:READLINE_POINT}
     query=${before##*[[:space:]]}
     start=$((READLINE_POINT - ${#query}))
@@ -193,14 +186,7 @@ ezf_file_widget() {
     query=${query#\'}
 
     if __ezf_select_one selection file "$PWD" "$query"; then
-        printf -v quoted '%q' "$selection"
-        if [[ ${READLINE_LINE:READLINE_POINT:1} == [[:space:]] ]]; then
-            replacement=$quoted
-        else
-            replacement="$quoted "
-        fi
-        READLINE_LINE="${READLINE_LINE:0:start}${replacement}${READLINE_LINE:READLINE_POINT}"
-        READLINE_POINT=$((start + ${#replacement}))
+        __ezf_action insert "$selection" "$start"
     fi
 }
 
@@ -210,8 +196,7 @@ ezf_history_widget() {
     __ezf_write_history "$history_file"
 
     if __ezf_select_one selection history "$history_file" "$READLINE_LINE"; then
-        READLINE_LINE=$selection
-        READLINE_POINT=${#READLINE_LINE}
+        __ezf_action replace "$selection" 0
     fi
     rm -f -- "$history_file"
 }
@@ -254,9 +239,7 @@ ezf_cd_widget() {
     query=${query#\'}
 
     if __ezf_select_one selection directory "$PWD" "$query"; then
-        builtin cd -- "$selection" || return
-        READLINE_LINE="${READLINE_LINE:0:start}${READLINE_LINE:READLINE_POINT}"
-        READLINE_POINT=$start
+        __ezf_action cd "$selection" "$start"
     fi
 }
 

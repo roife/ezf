@@ -64,32 +64,32 @@ function ezf_widget --description 'Run a registered ezf widget'
     printf '%s\n' "$selection[1]"
 end
 
+function __ezf-action
+    switch $argv[1]
+        case insert
+            commandline -rt -- (string escape -n -- "$argv[2]")' '
+        case replace
+            commandline -- "$argv[2]"
+        case execute
+            commandline -- "$argv[2]"
+            commandline -f execute
+            return
+        case cd
+            cd -- "$argv[2]"; or return
+            commandline -rt -- ''
+    end
+    commandline -f repaint
+end
+
 function ezf-dispatch-widget --description 'Select from all ezf sources'
     set -l line (commandline)
     set -l cursor (commandline -C)
     set -l query (commandline --current-token --tokens-expanded | string collect)
-    set -l completion_file (mktemp /tmp/ezf-completions.XXXXXXXX)
     set -l prefix (string sub --length $cursor "$line")
-    complete -C "$prefix" | string join0 >$completion_file
+    set -l completions (complete -C "$prefix")
     set -l response (__ezf-call dispatch fish "$PWD" "$line" \
-        $cursor "$query" $completion_file | string split0)
-    rm -f -- $completion_file
-    test (count $response) -eq 2; or return
-
-    switch $response[1]
-        case insert
-            commandline -rt -- (string escape -n -- "$response[2]")' '
-        case replace
-            commandline -- "$response[2]"
-        case execute
-            commandline -- "$response[2]"
-            commandline -f execute
-            return
-        case cd
-            cd -- "$response[2]"; or return
-            commandline -rt -- ''
-    end
-    commandline -f repaint
+        $cursor "$query" $completions | string split0)
+    set -q response[1]; and __ezf-action "$response[1]" "$response[2]"
 end
 
 function ezf-file-widget --description 'Paste a selected path onto the command line'
@@ -97,9 +97,8 @@ function ezf-file-widget --description 'Paste a selected path onto the command l
     set -l selection (__ezf-call file "$PWD" "$query" | string split0)
 
     if set -q selection[1]
-        commandline -rt -- (string join ' ' -- (string escape -n -- $selection))' '
+        __ezf-action insert "$selection[1]"
     end
-    commandline -f repaint
 end
 
 function ezf-history-widget --description 'Paste a selected history entry onto the command line'
@@ -110,9 +109,8 @@ function ezf-history-widget --description 'Paste a selected history entry onto t
     rm -f -- $history_file
 
     if set -q selection[1]
-        commandline -- "$selection[1]"
+        __ezf-action replace "$selection[1]"
     end
-    commandline -f repaint
 end
 
 function ezf-cd-widget --description 'Change into a selected directory'
@@ -120,10 +118,8 @@ function ezf-cd-widget --description 'Change into a selected directory'
     set -l selection (__ezf-call directory "$PWD" "$query" | string split0)
 
     if set -q selection[1]
-        cd -- "$selection[1]"
-        commandline -rt -- ''
+        __ezf-action cd "$selection[1]"
     end
-    commandline -f repaint
 end
 
 if status is-interactive
