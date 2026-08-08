@@ -118,6 +118,7 @@ tags, commits, and changed files. Ref candidates include their hash, commit
 date, and subject. Commit candidates stream asynchronously from all refs and
 insert their short hash; narrow with `< c`. Changed-file candidates preserve
 rename information and insert paths relative to the shell's current directory.
+The file, ref, changed-file, and commit backends stream concurrently.
 
 The Shell completions source reuses the active shell's own completion state.
 Fish descriptions are shown beside their values, Bash programmable-completion

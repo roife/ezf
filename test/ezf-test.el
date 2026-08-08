@@ -175,29 +175,45 @@
           (git "branch" "feature")
           (git "tag" "v1")
           (rename-file (expand-file-name "tracked.txt" root)
-                       (expand-file-name "renamed.txt" root))
+                       (expand-file-name "renamed -> file.txt" root))
           (git "add" "-A")
           (with-temp-file (expand-file-name "untracked.txt" root)
             (insert "new\n"))
+          (with-temp-file (expand-file-name "line\nbreak.txt" root)
+            (insert "new\n"))
           (let* ((context (list :directory (file-name-as-directory root)
                                 :git-root (file-name-as-directory root)))
-                 (refs (plist-get (ezf--git-ref-source context) :items))
-                 (commits (ezf--git-commit-source context))
-                 (command (funcall (ezf--git-commit-builder root) ""))
+                 (ref-source (ezf--git-ref-source context))
+                 (commit-source (ezf--git-commit-source context))
+                 (status-source (ezf--git-status-source context))
+                 (ref-command (funcall (ezf--git-builder
+                                        root ezf--git-ref-arguments) ""))
+                 (commit-command (funcall (ezf--git-builder
+                                           root ezf--git-commit-arguments) ""))
+                 (status-command (funcall (ezf--git-builder
+                                           root ezf--git-status-arguments) ""))
+                 (refs (mapcar #'ezf--git-ref-candidate
+                               (apply #'process-lines ref-command)))
                  (commit
                   (ezf--git-commit-candidate
-                   (car (apply #'process-lines command))))
-                 (head (string-trim
-                        (ezf--git-output root "rev-parse" "--short" "HEAD")))
-                 (files (plist-get (ezf--git-status-source context) :items)))
+                   (car (apply #'process-lines commit-command))))
+                 (head (car (process-lines
+                             "git" "-C" root "rev-parse" "--short" "HEAD")))
+                 (files
+                  (mapcar (apply-partially #'ezf--git-status-candidate
+                                           root (file-name-as-directory root))
+                          (apply #'process-lines status-command))))
             (dolist (ref '("main" "feature" "v1"))
               (should (seq-some (lambda (item) (equal (cdr item) ref)) refs)))
             (should (seq-some
-                     (lambda (item) (equal (cdr item) "renamed.txt")) files))
-            (should (seq-some
-                     (lambda (item) (equal (cdr item) "untracked.txt")) files))
-            (should (plist-get commits :async))
-            (should (member "--all" command))
+                     (lambda (item)
+                       (equal (cdr item) "renamed -> file.txt"))
+                     files))
+            (dolist (file '("untracked.txt" "line\nbreak.txt"))
+              (should (seq-some (lambda (item) (equal (cdr item) file)) files)))
+            (dolist (source (list ref-source commit-source status-source))
+              (should (plist-get source :async)))
+            (should (member "--all" commit-command))
             (should (equal (cdr commit) head))
             (should (string-match-p "initial" (car commit)))))
       (delete-directory root t))))

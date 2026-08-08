@@ -400,49 +400,52 @@ When DIRECTORIES-ONLY is non-nil, build a directory source."
          :items ,items
          :ezf-action :replace))))
 
-(defun ezf--git-output (root &rest arguments)
-  "Run Git with ARGUMENTS in ROOT and return its output."
-  (let ((default-directory root)
-        (coding-system-for-read 'utf-8-unix))
-    (with-temp-buffer
-      (apply #'process-file "git" nil t nil arguments)
-      (buffer-string))))
+(defconst ezf--git-ref-arguments
+  '("for-each-ref" "--sort=-committerdate"
+    "--format=%(refname:short)%09%(objectname:short)%09%(committerdate:short)%09%(subject)"
+    "refs/heads" "refs/remotes" "refs/tags"))
 
-(defun ezf--git-ref-items (root)
-  "Return Git ref candidates for ROOT."
-  (mapcar
-   (lambda (record)
-     (string-match
-      "\\`\\([^\t]+\\)\t\\([^\t]+\\)\t\\([^\t]*\\)\t\\(.*\\)\\'"
-      record)
-     (let ((ref (match-string 1 record))
-           (hash (match-string 2 record))
-           (date (match-string 3 record))
-           (subject (match-string 4 record)))
-       (cons (format "%-32s %s  %s  %s" ref hash date subject) ref)))
-   (split-string
-    (ezf--git-output
-     root "for-each-ref" "--sort=-committerdate"
-     "--format=%(refname:short)%09%(objectname:short)%09%(committerdate:short)%09%(subject)"
-     "refs/heads" "refs/remotes" "refs/tags")
-    "\n" t)))
+(defconst ezf--git-commit-arguments
+  '("log" "--all" "--no-color" "--date=short" "--decorate=short"
+    "--pretty=format:%h%x09%ad%x09%D%x09%s"))
+
+(defconst ezf--git-status-arguments
+  '("-c" "core.quotePath=false" "status" "--porcelain=v1"
+    "--untracked-files=all"))
+
+(defun ezf--git-builder (root arguments)
+  "Return a command builder running Git ARGUMENTS in ROOT."
+  (lambda (_input)
+    (append (list "git" "-C" root "--no-pager") arguments)))
+
+(defun ezf--git-async-source (root arguments transform)
+  "Return an asynchronous Git source for ROOT.
+ARGUMENTS form the Git command and TRANSFORM converts output records."
+  (consult--process-collection
+   (ezf--git-builder root arguments)
+   :min-input 0
+   :transform (consult--async-map transform)))
+
+(defun ezf--git-ref-candidate (record)
+  "Turn a Git ref RECORD into a display candidate and ref name."
+  (string-match
+   "\\`\\([^\t]+\\)\t\\([^\t]+\\)\t\\([^\t]*\\)\t\\(.*\\)\\'"
+   record)
+  (let ((ref (match-string 1 record))
+        (hash (match-string 2 record))
+        (date (match-string 3 record))
+        (subject (match-string 4 record)))
+    (cons (format "%-32s %s  %s  %s" ref hash date subject) ref)))
 
 (defun ezf--git-ref-source (context)
-  "Return a Git ref source for CONTEXT."
-  (when-let* ((root (plist-get context :git-root))
-              (items (ezf--git-ref-items root)))
+  "Return an asynchronous Git ref source for CONTEXT."
+  (when-let* ((root (plist-get context :git-root)))
     `( :name "Git refs"
        :narrow ?r
        :category git-ref
-       :items ,items
+       :async ,(ezf--git-async-source
+                root ezf--git-ref-arguments #'ezf--git-ref-candidate)
        :ezf-action :insert)))
-
-(defun ezf--git-commit-builder (root)
-  "Return a Git log command builder for ROOT."
-  (lambda (_input)
-    (list "git" "-C" root "--no-pager" "log" "--all" "--no-color"
-          "--date=short" "--decorate=short"
-          "--pretty=format:%h%x09%ad%x09%D%x09%s")))
 
 (defun ezf--git-commit-candidate (record)
   "Turn a Git log RECORD into a display candidate and hash."
@@ -466,45 +469,48 @@ When DIRECTORIES-ONLY is non-nil, build a directory source."
        :narrow ?c
        :category git-commit
        :hidden t
-       :async ,(consult--process-collection
-                (ezf--git-commit-builder root)
-                :min-input 0
-                :transform (consult--async-map
-                            #'ezf--git-commit-candidate))
+       :async ,(ezf--git-async-source
+                root ezf--git-commit-arguments
+                #'ezf--git-commit-candidate)
        :ezf-action :insert)))
 
-(defun ezf--git-status-items (root directory)
-  "Return changed-file candidates for ROOT relative to DIRECTORY."
-  (let ((records
-         (split-string
-          (ezf--git-output root "status" "--porcelain=v1" "-z"
-                           "--untracked-files=all")
-          "\0" t))
-        items)
-    (while records
-      (let* ((record (pop records))
-             (status (substring record 0 2))
-             (path (substring record 3))
-             (old (and (string-match-p "[RC]" status) (pop records)))
-             (display-path
-              (if old (format "%s ← %s" path old) path))
-             (value
-              (file-relative-name (expand-file-name path root) directory)))
-        (push (cons (format "%s  %s" status
-                            (string-replace "\n" " ↳ " display-path))
-                    value)
-              items)))
-    (nreverse items)))
+(defun ezf--git-read-path (text)
+  "Read the first Git porcelain path from TEXT."
+  (if (string-prefix-p "\"" text)
+      (read-from-string text)
+    (let ((end (or (string-search " -> " text) (length text))))
+      (cons (substring text 0 end) end))))
+
+(defun ezf--git-status-paths (text)
+  "Return the old and current paths encoded in Git porcelain TEXT."
+  (pcase-let* ((`(,first . ,end) (ezf--git-read-path text))
+               (rest (substring text end)))
+    (if (string-prefix-p " -> " rest)
+        (cons first (car (ezf--git-read-path (substring rest 4))))
+      (cons nil first))))
+
+(defun ezf--git-status-candidate (root directory record)
+  "Turn a Git status RECORD into a candidate relative to DIRECTORY."
+  (let* ((status (substring record 0 2))
+         (paths (ezf--git-status-paths (substring record 3)))
+         (old (car paths))
+         (path (cdr paths))
+         (display (if old (format "%s ← %s" path old) path)))
+    (cons (format "%s  %s" status
+                  (string-replace "\n" " ↳ " display))
+          (file-relative-name (expand-file-name path root) directory))))
 
 (defun ezf--git-status-source (context)
-  "Return a Git changed-files source for CONTEXT."
+  "Return an asynchronous Git changed-files source for CONTEXT."
   (let ((directory (plist-get context :directory)))
-    (when-let* ((root (plist-get context :git-root))
-                (items (ezf--git-status-items root directory)))
+    (when-let* ((root (plist-get context :git-root)))
       `( :name "Git changed files"
          :narrow ?g
          :category file
-         :items ,items
+         :async ,(ezf--git-async-source
+                  root ezf--git-status-arguments
+                  (apply-partially #'ezf--git-status-candidate
+                                   root directory))
          :ezf-action :insert))))
 
 (defun ezf--shell-completion-items (records)
