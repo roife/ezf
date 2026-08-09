@@ -258,7 +258,10 @@ ezf-dispatch-widget() {
 
     local output=$(__ezf-call dispatch zsh "$PWD" "$BUFFER" "$CURSOR" \
         "$query" "$narrow" "$history_file" "${completions[@]}")
-    [[ -n $output ]] || return
+    if [[ -z $output ]]; then
+        zle redisplay
+        return
+    fi
     local -a response=("${(@0)output[1,-2]}")
     __ezf-action "$response[2]" "$response[3]" "$start" "$end"
 }
