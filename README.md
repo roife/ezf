@@ -112,7 +112,7 @@ The Project tasks source discovers the nearest Makefile, Justfile,
 `package.json`, `Cargo.toml`, or Taskfile. Selecting a task replaces the current
 command line with the corresponding command. When invoked below the project
 root, the command runs in a subshell rooted at the project directory. Task files
-are parsed asynchronously when this source first becomes visible.
+are loaded on demand when this source first becomes visible.
 
 Inside a Git worktree, the dispatcher also shows local branches, remote refs,
 tags, commits, and changed files. Ref candidates include their hash, commit
@@ -148,7 +148,7 @@ preferred.
 History behavior is aligned across the three frontends: entries are newest
 first and multiline commands remain one entry. Each frontend reads the current
 shell's in-memory history; native features such as Zsh `SHARE_HISTORY` remain
-effective. History is parsed asynchronously when its source becomes visible.
+effective. History is loaded on demand when its source becomes visible.
 Recorded timestamps are shown as `YYYY-MM-DD HH:MM:SS` and can be
 searched, but are never inserted into the command line. Fish timestamps are
 read through `history --show-time`; Zsh timestamps include `EXTENDED_HISTORY`

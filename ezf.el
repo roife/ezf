@@ -211,14 +211,28 @@ SEPARATOR delimits records and INITIAL-INPUT seeds the minibuffer."
          (complete-with-action action (funcall table nil) string predicate))
        nil t initial-input))))
 
-(defun ezf--deferred-collection (function)
-  "Return a Consult collection loaded by FUNCTION on first input."
-  (let (loaded)
-    (consult--async-dynamic
-     (lambda (_input callback)
-       (unless loaded
-         (funcall callback (funcall function))
-         (setq loaded t))))))
+(defun ezf--deferred-collection (function category)
+  "Return a Consult collection loaded by FUNCTION for CATEGORY on first input."
+  (lambda (sink)
+    (let (collection)
+      (lambda (action)
+        (when (and (stringp action) (not collection))
+          (let ((items
+                 (mapcar
+                  (lambda (item)
+                    (if (consp item)
+                        (let ((candidate (car item)))
+                          (when (eq candidate (cdr item))
+                            (setq candidate (copy-sequence candidate)))
+                          (put-text-property
+                           0 (length candidate) 'multi-category
+                           (cons category (cdr item)) candidate)
+                          candidate)
+                      item))
+                  (funcall function))))
+            (setq collection
+                  (funcall (consult--async-static items) sink))))
+        (funcall (or collection sink) action)))))
 
 (defun ezf--generic-source (filename _field initial-input input-separator)
   "Select candidates from FILENAME using INITIAL-INPUT and INPUT-SEPARATOR."
@@ -393,7 +407,8 @@ When DIRECTORIES-ONLY is non-nil, build a directory source."
          :narrow ?t
          :category command
          :async ,(ezf--deferred-collection
-                  (lambda () (ezf--project-tasks root directory)))
+                  (lambda () (ezf--project-tasks root directory))
+                  'command)
          :ezf-action :replace))))
 
 (defconst ezf--git-ref-arguments
@@ -628,7 +643,8 @@ shell history and COMPLETIONS contains native shell completions."
        :hidden t
        :async ,(ezf--deferred-collection
                 (lambda ()
-                  (ezf--history-candidates (ezf--read filename))))
+                  (ezf--history-candidates (ezf--read filename)))
+                'command)
        :ezf-action :replace)))
 
 (ezf-define-source "generic" #'ezf--generic-source)

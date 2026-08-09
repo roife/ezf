@@ -20,7 +20,12 @@
       (while (not finished)
         (accept-process-output nil 0.1))
       (funcall async 'destroy))
-    items))
+    (mapcar
+     (lambda (item)
+       (if-let* ((data (get-text-property 0 'multi-category item)))
+           (cons item (cdr data))
+         item))
+     items)))
 
 (ert-deftest ezf-extract-fields-selects-columns-and-ranges ()
   (should (equal (ezf-extract-fields '("zero one" "two three") nil "|")
@@ -238,12 +243,16 @@
 
 (ert-deftest ezf-history-dispatch-source-replaces-with-raw-command ()
   (let ((file (make-temp-file
-               "ezf-history-" nil nil "2026-08-09\techo one\0")))
+               "ezf-history-" nil nil
+               (concat "2026-08-09\techo one\0"
+                       "2026-08-08\tgit status\0"))))
     (unwind-protect
         (let* ((source (ezf--history-dispatch-source
                         (list :history-file file)))
-               (item (car (ezf-test--async-items source "echo"))))
+               (items (ezf-test--async-items source "echo"))
+               (item (car items)))
           (should (eq (plist-get source :ezf-action) :replace))
+          (should (= (length items) 1))
           (should (equal (cdr item) "echo one")))
       (delete-file file))))
 
