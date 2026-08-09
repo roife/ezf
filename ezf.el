@@ -5,7 +5,7 @@
 ;; Author: roife <roifewu@gmail.com>
 ;; Maintainer: roife <roifewu@gmail.com>
 ;; Version: 0.1.0
-;; Package-Requires: ((emacs "29.1") (consult "2.0") (vertico "2.0"))
+;; Package-Requires: ((emacs "31.0") (consult "2.0") (vertico "2.0"))
 ;; Keywords: convenience, matching, terminals
 ;; URL: https://github.com/roife/ezf
 
@@ -37,8 +37,7 @@
 ;;; Code:
 
 (require 'cl-lib)
-(require 'json)
-(require 'pcmpl-gnu)
+(require 'crm)
 (require 'seq)
 (require 'subr-x)
 (require 'vc-git)
@@ -98,7 +97,7 @@ candidate, a list of selected candidates, or nil."
 (defun ezf-define-widget (name source &optional action)
   "Register widget NAME using SOURCE and candidate ACTION.
 ACTION receives the source selection and the request argument list.  It
-must return a string, an `ezf-action', or nil."
+must return a string, a list of strings, an `ezf-action', or nil."
   (puthash name (cons source (or action #'ezf--candidate-value)) ezf-widgets))
 
 (defun ezf-define-dispatch-source (name function)
@@ -164,7 +163,7 @@ more horizontal whitespace characters."
                  (make-process
                   :name "ezf-candidates"
                   :connection-type 'pipe
-                  :command (list "cat" filename)
+                  :command (list "cat" (expand-file-name filename))
                   :coding 'utf-8-unix
                   :noquery t
                   :filter
@@ -195,6 +194,27 @@ more horizontal whitespace characters."
            (funcall sink 'destroy))
           (_ (funcall sink action)))))))
 
+(defconst ezf--crm-separator
+  (propertize "\0"
+              'separator ","
+              'description "comma-separated list")
+  "Internal separator used to distinguish selection commas from literal ones.")
+
+(defun ezf--crm-insert-separator ()
+  "Insert an internal multiple-selection separator into the minibuffer."
+  (interactive)
+  (insert (propertize "\0" 'display ", ")))
+
+(defun ezf--completing-read-multiple (collection initial-input)
+  "Read multiple values from COLLECTION, seeded by INITIAL-INPUT.
+A typed comma separates selections, while commas inserted by completion remain
+part of the selected candidate.  Use `quoted-insert' to type a literal comma."
+  (let ((crm-separator ezf--crm-separator)
+        (crm-local-must-match-map (copy-keymap crm-local-must-match-map)))
+    (define-key crm-local-must-match-map "," #'ezf--crm-insert-separator)
+    (completing-read-multiple
+     "Pick a candidate: " collection nil t initial-input)))
+
 (defun ezf--async-read-multiple (filename separator initial-input)
   "Select multiple records from FILENAME asynchronously.
 SEPARATOR delimits records and INITIAL-INPUT seeds the minibuffer."
@@ -206,11 +226,10 @@ SEPARATOR delimits records and INITIAL-INPUT seeds the minibuffer."
            (consult--async-refresh))
           (consult--async-sink))))
     (consult--with-async table
-      (completing-read-multiple
-       "Pick a candidate: "
+      (ezf--completing-read-multiple
        (lambda (string predicate action)
          (complete-with-action action (funcall table nil) string predicate))
-       nil t initial-input))))
+       initial-input))))
 
 (defun ezf--multi-candidate (category item)
   "Tag ITEM as a Consult multi-source candidate in CATEGORY."
@@ -243,10 +262,9 @@ CATEGORY is attached to candidates which have separate display values."
             (>= (file-attribute-size (file-attributes filename))
                 ezf-async-threshold))
         (ezf--async-read-multiple filename separator initial-input)
-      (completing-read-multiple
-       "Pick a candidate: "
+      (ezf--completing-read-multiple
        (split-string (ezf--read filename) separator t)
-       nil t initial-input))))
+       initial-input))))
 
 (defun ezf--generic-action (candidates arguments)
   "Extract fields from CANDIDATES according to widget ARGUMENTS."
@@ -277,134 +295,6 @@ When DIRECTORIES-ONLY is non-nil, build a directory source."
                 (string-remove-prefix "./" candidate)))
              :highlight t)
     :ezf-action ,(if directories-only :cd :insert)))
-
-(defconst ezf--project-task-files
-  '("GNUmakefile" "makefile" "Makefile"
-    "justfile" ".justfile" "Justfile"
-    "package.json" "Cargo.toml" "Taskfile.yml" "Taskfile.yaml"))
-
-(defun ezf--project-task-root (directory)
-  "Return the nearest task project root above DIRECTORY."
-  (locate-dominating-file
-   directory
-   (lambda (parent)
-     (seq-some (lambda (file)
-                 (file-exists-p (expand-file-name file parent)))
-               ezf--project-task-files))))
-
-(defun ezf--matching-names (filename regexp)
-  "Return names captured by REGEXP in FILENAME."
-  (with-temp-buffer
-    (insert-file-contents filename)
-    (let (names)
-      (while (re-search-forward regexp nil t)
-        (push (match-string-no-properties 1) names))
-      (nreverse names))))
-
-(defun ezf--command-items (program names)
-  "Return completion items invoking PROGRAM with each of NAMES."
-  (mapcar (lambda (name)
-            (let ((command (concat program " " name)))
-              (cons command command)))
-          names))
-
-(defun ezf--make-tasks (root)
-  "Return Make tasks found below ROOT."
-  (let ((default-directory root)
-        pcomplete-args)
-    (ezf--command-items "make" (pcmpl-gnu-make-rule-names))))
-
-(defun ezf--just-tasks (filename)
-  "Return Just tasks parsed from FILENAME."
-  (cl-loop
-   for name in (ezf--matching-names
-                filename
-                "^\\([[:alpha:]_][[:alnum:]_-]*\\)\\(?:[ \t]+[^:=\n]+\\)?:")
-   unless (member name '("alias" "export" "set"))
-   collect name into names
-   finally return (ezf--command-items "just" names)))
-
-(defun ezf--package-tasks (root)
-  "Return package script tasks from ROOT."
-  (let* ((filename (expand-file-name "package.json" root))
-         (runner (cond
-                  ((file-exists-p (expand-file-name "pnpm-lock.yaml" root)) "pnpm")
-                  ((file-exists-p (expand-file-name "yarn.lock" root)) "yarn")
-                  ((file-exists-p (expand-file-name "bun.lock" root)) "bun")
-                  (t "npm"))))
-    (when (file-exists-p filename)
-      (let ((json-object-type 'hash-table)
-            (json-key-type 'string))
-        (when-let* ((scripts (gethash "scripts" (json-read-file filename))))
-          (let (tasks)
-            (maphash
-             (lambda (name script)
-               (let ((command (format "%s run %s"
-                                      runner (shell-quote-argument name))))
-                 (push (cons (format "%s  %s" command script) command) tasks)))
-             scripts)
-            (nreverse tasks)))))))
-
-(defun ezf--taskfile-task-names (filename)
-  "Return task names parsed from Taskfile FILENAME."
-  (with-temp-buffer
-    (insert-file-contents filename)
-    (goto-char (point-min))
-    (when (re-search-forward "^tasks:[ \t]*$" nil t)
-      (forward-line)
-      (let (tasks)
-        (while (and (not (eobp))
-                    (or (looking-at-p "^[ \t]") (looking-at-p "^$")))
-          (when (looking-at "^  \\([[:alnum:]_.:-]+\\):")
-            (push (match-string-no-properties 1) tasks))
-          (forward-line))
-        (nreverse tasks)))))
-
-(defun ezf--project-task-file (root names)
-  "Return the first file in NAMES found below ROOT."
-  (seq-find (lambda (name)
-              (file-exists-p (expand-file-name name root)))
-            names))
-
-(defun ezf--project-tasks (root directory)
-  "Return task candidates for ROOT, invoked from DIRECTORY."
-  (let* ((makefile (ezf--project-task-file
-                    root '("GNUmakefile" "makefile" "Makefile")))
-         (justfile (ezf--project-task-file
-                    root '("justfile" ".justfile" "Justfile")))
-         (taskfile (ezf--project-task-file
-                    root '("Taskfile.yml" "Taskfile.yaml")))
-         (tasks
-          (append
-           (and makefile (ezf--make-tasks root))
-           (and justfile (ezf--just-tasks (expand-file-name justfile root)))
-           (ezf--package-tasks root)
-           (when (file-exists-p (expand-file-name "Cargo.toml" root))
-             (ezf--command-items
-              "cargo" '("build" "check" "test" "run" "clippy")))
-           (and taskfile
-                (ezf--command-items
-                 "task" (ezf--taskfile-task-names
-                         (expand-file-name taskfile root)))))))
-    (unless (equal root directory)
-      (dolist (task tasks)
-        (setcdr task
-                (format "(cd %s && %s)"
-                        (shell-quote-argument (directory-file-name root))
-                        (cdr task)))))
-    tasks))
-
-(defun ezf--project-task-source (context)
-  "Return an asynchronous project task source for CONTEXT."
-  (let ((directory (plist-get context :directory)))
-    (when-let* ((root (ezf--project-task-root directory)))
-      `(:name "Project tasks"
-        :narrow ?t
-        :category command
-        :async ,(ezf--deferred-collection
-                 (lambda () (ezf--project-tasks root directory))
-                 'command)
-        :ezf-action :replace))))
 
 (defconst ezf--git-ref-arguments
   '("for-each-ref" "--sort=-committerdate"
@@ -504,7 +394,8 @@ ARGUMENTS form the Git command and TRANSFORM converts output records."
          (display (if old (format "%s ← %s" path old) path)))
     (cons (format "%s  %s" status
                   (string-replace "\n" " ↳ " display))
-          (file-relative-name (expand-file-name path root) directory))))
+          (file-relative-name
+           (expand-file-name (concat "./" path) root) directory))))
 
 (defun ezf--git-status-source (context)
   "Return an asynchronous Git changed-files source for CONTEXT."
@@ -531,6 +422,16 @@ ARGUMENTS form the Git command and TRANSFORM converts output records."
         record))
     records)))
 
+(defun ezf--shell-completion-action (candidate context)
+  "Return the insertion action for shell completion CANDIDATE and CONTEXT.
+Bash uses a distinct internal action so its frontend can apply completion
+options without leaking them to equal-valued candidates from other sources."
+  (ezf-action-create
+   (if (equal (plist-get context :shell) "bash")
+       :insert-completion
+     :insert)
+   candidate))
+
 (defun ezf--shell-completion-source (context)
   "Return native shell completions for CONTEXT."
   (when-let* ((items (ezf--shell-completion-items
@@ -539,7 +440,7 @@ ARGUMENTS form the Git command and TRANSFORM converts output records."
       :narrow ?s
       :category command
       :items ,items
-      :ezf-action :insert)))
+      :ezf-action ezf--shell-completion-action)))
 
 (defun ezf--dispatch-action (candidate source context)
   "Build the shell action for CANDIDATE from SOURCE and CONTEXT."
@@ -654,7 +555,6 @@ shell history and COMPLETIONS contains native shell completions."
  "file" (apply-partially #'ezf--fd-dispatch-source nil))
 (ezf-define-dispatch-source
  "directory" (apply-partially #'ezf--fd-dispatch-source t))
-(ezf-define-dispatch-source "project-task" #'ezf--project-task-source)
 (ezf-define-dispatch-source "git-ref" #'ezf--git-ref-source)
 (ezf-define-dispatch-source "git-commit" #'ezf--git-commit-source)
 (ezf-define-dispatch-source "git-status" #'ezf--git-status-source)
@@ -663,11 +563,17 @@ shell history and COMPLETIONS contains native shell completions."
  "shell-completion" #'ezf--shell-completion-source)
 
 (defun ezf--serialize-result (result)
-  "Serialize RESULT for a shell frontend."
-  (if (ezf-action-p result)
-      (concat (substring (symbol-name (ezf-action-type result)) 1) "\0"
-              (ezf-action-value result) "\0")
-    (concat result "\0")))
+  "Serialize RESULT for a shell frontend.
+The first NUL-terminated field identifies a string, list, or action."
+  (cond
+   ((ezf-action-p result)
+    (concat "action\0"
+            (substring (symbol-name (ezf-action-type result)) 1) "\0"
+            (ezf-action-value result) "\0"))
+   ((listp result)
+    (concat "list\0" (mapconcat #'identity result "\0")
+            (and result "\0")))
+   (t (concat "string\0" result "\0"))))
 
 (defun ezf--refresh-minibuffer ()
   "Force the active Vertico minibuffer to render in a terminal frame."

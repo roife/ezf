@@ -1,5 +1,7 @@
+# Requires Fish 4.0 or newer.
+
 function ezf --description 'Select piped candidates with Emacs completion'
-    argparse \
+    argparse --stop-nonopt \
         h/help \
         z/read0 \
         Z/print0 \
@@ -17,6 +19,11 @@ function ezf --description 'Select piped candidates with Emacs completion'
             '  -z, --read0        read NUL-delimited candidates' \
             '  -Z, --print0       print NUL-delimited selections'
         return
+    end
+
+    if set -q argv[1]
+        printf 'ezf: %s: unknown option\n' "$argv[1]" >&2
+        return 2
     end
 
     set -l candidate_dir (mktemp -d /tmp/ezf-candidates.XXXXXXXX)
@@ -59,9 +66,17 @@ function __ezf-call
 end
 
 function ezf_widget --description 'Run a registered ezf widget'
-    set -l selection (__ezf-call $argv | string split0)
-    set -q selection[1]; or return 1
-    printf '%s\n' "$selection[1]"
+    set -l response (__ezf-call $argv | string split0)
+    set -q response[1]; or return 1
+
+    switch $response[1]
+        case string
+            printf '%s\n' "$response[2]"
+        case list
+            set -q response[2]; and printf '%s\n' $response[2..-1]
+        case action
+            printf '%s\n' "$response[3]"
+    end
 end
 
 function __ezf-action
@@ -93,7 +108,7 @@ function ezf-dispatch-widget --description 'Select from all ezf sources'
         (complete -C (string sub --length $cursor "$line"))
     set -l response (__ezf-call dispatch fish "$PWD" "$line" \
         $cursor "$query" "$narrow" "$history_file" $completions | string split0)
-    set -q response[1]; and __ezf-action "$response[1]" "$response[2]"
+    set -q response[1]; and __ezf-action "$response[2]" "$response[3]"
 end
 
 function ezf-file-widget --description 'Paste a selected path onto the command line'
@@ -110,15 +125,4 @@ end
 
 function ezf-cd-widget --description 'Change into a selected directory'
     ezf-dispatch-widget d
-end
-
-if status is-interactive
-    bind \ct ezf-file-widget
-    bind -M insert \ct ezf-file-widget
-    bind \cr ezf-history-widget
-    bind -M insert \cr ezf-history-widget
-    bind \ec ezf-cd-widget
-    bind -M insert \ec ezf-cd-widget
-    bind \ex ezf-dispatch-widget
-    bind -M insert \ex ezf-dispatch-widget
 end

@@ -21,15 +21,23 @@ ezf() {
             -z|--read0) read0=1 ;;
             -Z|--print0) print0=1 ;;
             -q|--query)
+                if (( $# < 2 )); then
+                    printf 'ezf: %s: option requires an argument\n' "$1" >&2
+                    return 2
+                fi
                 query=$2
                 shift
                 ;;
             -f|--field)
+                if (( $# < 2 )); then
+                    printf 'ezf: %s: option requires an argument\n' "$1" >&2
+                    return 2
+                fi
                 field=$2
                 shift
                 ;;
             *)
-                printf 'ezf: unknown option: %s\n' "$1" >&2
+                printf 'ezf: %s: unknown option\n' "$1" >&2
                 return 2
                 ;;
         esac
@@ -74,9 +82,17 @@ __ezf-call() {
 }
 
 ezf_widget() {
-    local selection
-    IFS= read -r -d '' selection < <(__ezf-call "$@") || return
-    printf '%s\n' "$selection"
+    emulate -L zsh
+    local output
+    output=$(__ezf-call "$@") || return
+    local -a response=("${(@0)output[1,-2]}")
+    (( $#response )) || return 1
+
+    case $response[1] in
+        string) printf '%s\n' "$response[2]" ;;
+        list) (( $#response > 1 )) && printf '%s\n' "${response[@]:1}" ;;
+        action) printf '%s\n' "$response[3]" ;;
+    esac
 }
 
 __ezf-capture-compadd() {
@@ -86,19 +102,33 @@ __ezf-capture-compadd() {
 }
 
 __ezf-capture-completion() {
+    emulate -L zsh
     typeset -ga __ezf_completion_matches=()
-    functions[compadd]='__ezf-capture-compadd "$@"'
-    _main_complete
-    unfunction compadd
+    local had_compadd=${+functions[compadd]}
+    local saved_compadd=${functions[compadd]-}
+    {
+        functions[compadd]='__ezf-capture-compadd "$@"'
+        _main_complete
+    } always {
+        if (( had_compadd )); then
+            functions[compadd]=$saved_compadd
+        else
+            unfunction compadd
+        fi
+    }
 }
 
 __ezf-action() {
-    local action=$1 value=$2 start=$3 suffix=' '
+    emulate -L zsh
+    local action=$1 value=$2 start=$3 end=$4 suffix=' '
+    local before=${BUFFER[1,start]} after=${BUFFER[end+1,-1]}
 
     case $action in
         insert)
-            [[ $RBUFFER == [[:space:]]* ]] && suffix=
-            LBUFFER="${LBUFFER[1,start]}${(q)value}${suffix}"
+            local quoted=${(q)value}
+            [[ $after == [[:space:]]* ]] && suffix=
+            BUFFER="${before}${quoted}${suffix}${after}"
+            CURSOR=$((start + ${#quoted} + ${#suffix}))
             ;;
         replace)
             BUFFER=$value
@@ -112,19 +142,112 @@ __ezf-action() {
             ;;
         cd)
             builtin cd -- "$value" || return
-            LBUFFER=${LBUFFER[1,start]}
+            BUFFER="${before}${after}"
+            CURSOR=$start
             zle reset-prompt
             ;;
     esac
     zle redisplay
 }
 
+__ezf-token-context() {
+    emulate -L zsh
+    local marker=$'\x1e\x1f' decoded_marker marked
+    local token prefix suffix raw decoded decodable quote character
+    local start end index escaped ansi_candidate trailing_backslashes=0
+    local -a tokens
+    decoded_marker=$marker
+
+    # A marker inserted immediately after an escaping backslash would change
+    # how the first character of RBUFFER is tokenized.  End the marker with a
+    # replacement backslash in that case; removing the marker then reconstructs
+    # the original token exactly.
+    for (( index = ${#LBUFFER}; index > 0; --index )); do
+        [[ $LBUFFER[index] == \\ ]] || break
+        (( ++trailing_backslashes ))
+    done
+    if (( trailing_backslashes % 2 && ${#RBUFFER} )); then
+        marker=$'\x1e\\'
+        decoded_marker=$'\x1e'
+    fi
+    marked="${LBUFFER}${marker}${RBUFFER}"
+    tokens=("${(z)marked}")
+
+    reply=("$CURSOR" "$CURSOR" '')
+    for token in "${tokens[@]}"; do
+        if [[ $token == *"$marker"* ]]; then
+            prefix=${token%%"$marker"*}
+            suffix=${token#*"$marker"}
+            raw="${prefix}${suffix}"
+            start=$((CURSOR - ${#prefix}))
+            end=$((start + ${#raw}))
+
+            # Decode the token while the cursor marker is still present.  This
+            # preserves the distinction between the completion prefix and the
+            # suffix which must be replaced.  Add a missing closing quote only
+            # for decoding so partially typed single- and double-quoted words
+            # still produce a useful query.
+            quote=
+            escaped=0
+            ansi_candidate=0
+            for (( index = 1; index <= ${#token}; ++index )); do
+                character=$token[index]
+                if (( escaped )); then
+                    escaped=0
+                    ansi_candidate=0
+                elif [[ $quote == single ]]; then
+                    [[ $character == "'" ]] && quote=
+                elif [[ $quote == ansi ]]; then
+                    if [[ $character == "'" ]]; then
+                        quote=
+                    elif [[ $character == \\ ]]; then
+                        escaped=1
+                    fi
+                elif [[ $quote == double ]]; then
+                    if [[ $character == '"' ]]; then
+                        quote=
+                    elif [[ $character == \\ ]]; then
+                        escaped=1
+                    fi
+                else
+                    if [[ $character == \\ ]]; then
+                        escaped=1
+                        ansi_candidate=0
+                    elif [[ $character == "'" ]]; then
+                        if (( ansi_candidate )); then
+                            quote=ansi
+                        else
+                            quote=single
+                        fi
+                        ansi_candidate=0
+                    elif [[ $character == '"' ]]; then
+                        quote=double
+                        ansi_candidate=0
+                    elif [[ $character == '$' ]]; then
+                        ansi_candidate=1
+                    else
+                        ansi_candidate=0
+                    fi
+                fi
+            done
+            decodable=$token
+            case $quote in
+                single|ansi) decodable+="'" ;;
+                double) decodable+='"' ;;
+            esac
+            decoded=${(Q)decodable}
+            reply=("$start" "$end" "${decoded%%"$decoded_marker"*}")
+            return
+        fi
+    done
+}
+
 ezf-dispatch-widget() {
-    local narrow=$1 history_file=$2
-    local query=${LBUFFER##*[[:space:]]}
-    local start=$((${#LBUFFER} - ${#query}))
-    query=${query#\"}
-    query=${query#\'}
+    emulate -L zsh
+    local narrow=${1-} history_file=${2-}
+    local -a reply
+    __ezf-token-context
+    local start=$reply[1] end=$reply[2] query=$reply[3]
     [[ $narrow == h ]] && query=$BUFFER
 
     local -a completions
@@ -137,7 +260,7 @@ ezf-dispatch-widget() {
         "$query" "$narrow" "$history_file" "${completions[@]}")
     [[ -n $output ]] || return
     local -a response=("${(@0)output[1,-2]}")
-    __ezf-action "$response[1]" "$response[2]" "$start"
+    __ezf-action "$response[2]" "$response[3]" "$start" "$end"
 }
 
 ezf-file-widget() {
@@ -182,12 +305,4 @@ if [[ -o interactive ]]; then
     zle -N ezf-history-widget
     zle -N ezf-cd-widget
     zle -N ezf-dispatch-widget
-    bindkey -M emacs '^T' ezf-file-widget
-    bindkey -M emacs '^R' ezf-history-widget
-    bindkey -M emacs '^[c' ezf-cd-widget
-    bindkey -M emacs '^[x' ezf-dispatch-widget
-    bindkey -M viins '^T' ezf-file-widget
-    bindkey -M viins '^R' ezf-history-widget
-    bindkey -M viins '^[c' ezf-cd-widget
-    bindkey -M viins '^[x' ezf-dispatch-widget
 fi

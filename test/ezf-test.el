@@ -7,19 +7,24 @@
 
 (defun ezf-test--async-items (source input)
   "Return items emitted by asynchronous SOURCE for INPUT."
-  (let (finished items)
-    (let ((async
-           (funcall
-            (plist-get source :async)
-            (lambda (action)
-              (pcase action
-                (`[indicator finished] (setq finished t))
-                ((pred consp) (setq items (append items action))))))))
-      (funcall async 'setup)
-      (funcall async input)
-      (while (not finished)
-        (accept-process-output nil 0.1))
-      (funcall async 'destroy))
+  (let (terminal-state items async)
+    (unwind-protect
+        (progn
+          (setq async
+                (funcall
+                 (plist-get source :async)
+                 (lambda (action)
+                   (pcase action
+                     (`[indicator ,(and state (or 'finished 'failed))]
+                      (setq terminal-state state))
+                     ((pred consp) (setq items (append items action)))))))
+          (funcall async 'setup)
+          (funcall async input)
+          (while (not terminal-state)
+            (accept-process-output nil 0.1)))
+      (when async
+        (funcall async 'destroy)))
+    (should (eq terminal-state 'finished))
     (mapcar
      (lambda (item)
        (if-let* ((data (get-text-property 0 'multi-category item)))
@@ -92,11 +97,51 @@
     (remhash "test-widget" ezf-widgets)
     (remhash "test-source" ezf-sources)))
 
+(ert-deftest ezf-completing-read-multiple-preserves-literal-commas ()
+  (let (must-match-map)
+    (cl-letf (((symbol-function 'completing-read)
+               (lambda (&rest _arguments)
+                 (setq must-match-map crm-local-must-match-map)
+                 (concat "Doe, Jane" "\0" "Smith, John"))))
+      (should
+       (equal (ezf--completing-read-multiple
+               '("Doe, Jane" "Smith, John") "")
+              '("Doe, Jane" "Smith, John"))))
+    (should (eq (lookup-key must-match-map ",")
+                #'ezf--crm-insert-separator))
+    (with-temp-buffer
+      (ezf--crm-insert-separator)
+      (should (equal (buffer-string) "\0")))))
+
+(ert-deftest ezf-default-widget-serializes-multiple-values ()
+  (unwind-protect
+      (progn
+        (ezf-define-source
+         "test-multiple" (lambda () '("one\nline" "replace" "Doe, Jane")))
+        (ezf-define-widget "test-multiple" "test-multiple")
+        (should
+         (equal (ezf--serialize-result
+                (ezf--run-widget "test-multiple" nil))
+                "list\0one\nline\0replace\0Doe, Jane\0")))
+    (remhash "test-multiple" ezf-widgets)
+    (remhash "test-multiple" ezf-sources)))
+
 (ert-deftest ezf-structured-action-serializes-type-and-value ()
   (should (equal (ezf--serialize-result
                   (ezf-action-create :replace "echo one\necho two"))
-                 "replace\0echo one\necho two\0"))
-  (should (equal (ezf--serialize-result "plain") "plain\0")))
+                 "action\0replace\0echo one\necho two\0"))
+  (should (equal (ezf--serialize-result "plain") "string\0plain\0")))
+
+(ert-deftest ezf-git-status-keeps-leading-tilde-relative-to-repository ()
+  (let* ((root (file-name-as-directory (make-temp-file "ezf-git-path-" t)))
+         (directory (expand-file-name "sub/" root)))
+    (unwind-protect
+        (progn
+          (make-directory directory)
+          (should
+           (equal (cdr (ezf--git-status-candidate root directory " M ~root"))
+                  "../~root")))
+      (delete-directory root t))))
 
 (ert-deftest ezf-dispatch-builds-static-and-custom-actions ()
   (dolist (type '(:insert :replace :execute :cd))
@@ -150,42 +195,13 @@
      '("checkout\tSwitch branches" "cherry-pick" "cherry-pick"))
     '(("checkout  Switch branches" . "checkout") "cherry-pick"))))
 
-(ert-deftest ezf-project-tasks-collect-supported-project-files ()
-  (let* ((root (make-temp-file "ezf-project-" t))
-         (subdirectory (expand-file-name "src" root)))
-    (unwind-protect
-        (progn
-          (make-directory subdirectory)
-          (with-temp-file (expand-file-name "Makefile" root)
-            (insert "include tasks.mk\n.PHONY: build test\nbuild test:\n\t@true\n"))
-          (with-temp-file (expand-file-name "tasks.mk" root)
-            (insert "release:\n\t@true\n"))
-          (with-temp-file (expand-file-name "justfile" root)
-            (insert "lint:\n    true\n"))
-          (with-temp-file (expand-file-name "package.json" root)
-            (insert "{\"scripts\":{\"test\":\"vitest\"}}"))
-          (with-temp-file (expand-file-name "Cargo.toml" root)
-            (insert "[package]\nname = \"example\"\n"))
-          (with-temp-file (expand-file-name "Taskfile.yml" root)
-            (insert "version: '3'\ntasks:\n  deploy:\n    cmds: [true]\n"))
-          (let* ((directory (file-name-as-directory subdirectory))
-                 (source (ezf--project-task-source
-                          (list :directory directory)))
-                 (items (ezf-test--async-items source "")))
-            (should (equal (plist-get source :ezf-action) :replace))
-            (should (plist-get source :async))
-            (should (= (length items) 11))
-            (should (assoc "make build" items))
-            (should (assoc "make release" items))
-            (should (assoc "just lint" items))
-            (should (assoc "cargo test" items))
-            (should (assoc "task deploy" items))
-            (should (seq-find
-                     (lambda (item)
-                       (string-match-p "npm run test" (cdr item)))
-                     items))
-            (should (string-prefix-p "(cd " (cdr (assoc "make build" items))))))
-      (delete-directory root t))))
+(ert-deftest ezf-shell-completion-action-identifies-bash-source ()
+  (dolist (spec '(("bash" . :insert-completion) ("zsh" . :insert)))
+    (let* ((context (list :shell (car spec) :completions '("alpha")))
+           (source (ezf--shell-completion-source context))
+           (action (ezf--dispatch-action "alpha" source context)))
+      (should (eq (ezf-action-type action) (cdr spec)))
+      (should (equal (ezf-action-value action) "alpha")))))
 
 (ert-deftest ezf-git-sources-list-refs-commits-and-changed-files ()
   (let ((root (make-temp-file "ezf-git-" t)))
@@ -264,25 +280,27 @@
 
 (ert-deftest ezf-async-file-source-streams-nul-delimited-candidates ()
   (let ((file (make-temp-file
-               "ezf-candidates-" nil nil "alpha\0two\nlines\0gamma\0"))
-        candidates finished source)
+               "ezf-candidates-" nil nil "alpha\0two\nlines\0gamma\0")))
     (unwind-protect
-        (progn
-          (setq source
-                (funcall
-                 (ezf--async-file-source file "\0")
-                 (lambda (action)
-                   (pcase action
-                     (`[indicator finished] (setq finished t))
-                     ((pred consp)
-                      (setq candidates (append candidates action)))))))
-          (funcall source 'setup)
-          (while (not finished)
-            (accept-process-output nil 0.1))
-          (should (equal candidates '("alpha" "two\nlines" "gamma"))))
-      (when source
-        (funcall source 'destroy))
+        (should
+         (equal
+          (ezf-test--async-items
+           `(:async ,(ezf--async-file-source file "\0")) "")
+          '("alpha" "two\nlines" "gamma")))
       (delete-file file))))
+
+(ert-deftest ezf-async-file-source-accepts-option-like-relative-name ()
+  (let ((directory (make-temp-file "ezf-option-file-" t)))
+    (unwind-protect
+        (let ((default-directory (file-name-as-directory directory)))
+          (with-temp-file (expand-file-name "-n" directory)
+            (insert "alpha\n"))
+          (should
+           (equal
+            (ezf-test--async-items
+             `(:async ,(ezf--async-file-source "-n" "\n")) "")
+            '("alpha"))))
+      (delete-directory directory t))))
 
 (ert-deftest ezf-generic-source-streams-files-at-threshold ()
   (let ((file (make-temp-file "ezf-candidates-" nil nil "abc"))
