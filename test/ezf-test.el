@@ -127,11 +127,14 @@
                        '("value" :ezf-action :replace))))
             (let ((action
                    (ezf--dispatch-source
-                    "fish" temporary-file-directory "echo va" "7" "va"
+                    "fish" "~/" "echo va" "7" "va"
                     "f" "" "value\tdescription")))
               (should (eq (ezf-action-type action) :replace))
               (should (equal (ezf-action-value action) "value"))
               (should (equal (plist-get received :shell) "fish"))
+              (should (equal (plist-get received :directory)
+                             (file-name-as-directory
+                              (expand-file-name "~/"))))
               (should (= (plist-get received :cursor) 7))
               (should (equal (plist-get received :query) "va"))
               (should (equal (plist-get received :completions)
@@ -154,7 +157,9 @@
         (progn
           (make-directory subdirectory)
           (with-temp-file (expand-file-name "Makefile" root)
-            (insert ".PHONY: build test\nbuild test:\n\t@true\n"))
+            (insert "include tasks.mk\n.PHONY: build test\nbuild test:\n\t@true\n"))
+          (with-temp-file (expand-file-name "tasks.mk" root)
+            (insert "release:\n\t@true\n"))
           (with-temp-file (expand-file-name "justfile" root)
             (insert "lint:\n    true\n"))
           (with-temp-file (expand-file-name "package.json" root)
@@ -169,8 +174,9 @@
                  (items (ezf-test--async-items source "")))
             (should (equal (plist-get source :ezf-action) :replace))
             (should (plist-get source :async))
-            (should (= (length items) 10))
+            (should (= (length items) 11))
             (should (assoc "make build" items))
+            (should (assoc "make release" items))
             (should (assoc "just lint" items))
             (should (assoc "cargo test" items))
             (should (assoc "task deploy" items))

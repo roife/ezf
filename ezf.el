@@ -38,8 +38,10 @@
 
 (require 'cl-lib)
 (require 'json)
+(require 'pcmpl-gnu)
 (require 'seq)
 (require 'subr-x)
+(require 'vc-git)
 (require 'consult)
 (require 'vertico-buffer)
 
@@ -211,27 +213,28 @@ SEPARATOR delimits records and INITIAL-INPUT seeds the minibuffer."
          (complete-with-action action (funcall table nil) string predicate))
        nil t initial-input))))
 
+(defun ezf--multi-candidate (category item)
+  "Tag ITEM as a Consult multi-source candidate in CATEGORY."
+  (if (not (consp item))
+      item
+    (let ((candidate (copy-sequence (car item))))
+      (put-text-property 0 (length candidate) 'multi-category
+                         (cons category (cdr item)) candidate)
+      candidate)))
+
 (defun ezf--deferred-collection (function category)
-  "Return a Consult collection loaded by FUNCTION for CATEGORY on first input."
+  "Return a Consult collection loaded by FUNCTION on first input.
+CATEGORY is attached to candidates which have separate display values."
   (lambda (sink)
     (let (collection)
       (lambda (action)
         (when (and (stringp action) (not collection))
-          (let ((items
-                 (mapcar
-                  (lambda (item)
-                    (if (consp item)
-                        (let ((candidate (car item)))
-                          (when (eq candidate (cdr item))
-                            (setq candidate (copy-sequence candidate)))
-                          (put-text-property
-                           0 (length candidate) 'multi-category
-                           (cons category (cdr item)) candidate)
-                          candidate)
-                      item))
-                  (funcall function))))
-            (setq collection
-                  (funcall (consult--async-static items) sink))))
+          (setq collection
+                (funcall
+                 (consult--async-static
+                  (mapcar (apply-partially #'ezf--multi-candidate category)
+                          (funcall function)))
+                 sink)))
         (funcall (or collection sink) action)))))
 
 (defun ezf--generic-source (filename _field initial-input input-separator)
@@ -306,14 +309,11 @@ When DIRECTORIES-ONLY is non-nil, build a directory source."
               (cons command command)))
           names))
 
-(defun ezf--make-tasks (filename)
-  "Return Make tasks parsed from FILENAME."
-  (ezf--command-items
-   "make"
-   (mapcan #'split-string
-           (ezf--matching-names
-            filename
-            "^\\([[:alnum:]_][[:alnum:]_.-]*\\(?:[ \t]+[[:alnum:]_][[:alnum:]_.-]*\\)*\\)[ \t]*:"))))
+(defun ezf--make-tasks (root)
+  "Return Make tasks found below ROOT."
+  (let ((default-directory root)
+        pcomplete-args)
+    (ezf--command-items "make" (pcmpl-gnu-make-rule-names))))
 
 (defun ezf--just-tasks (filename)
   "Return Just tasks parsed from FILENAME."
@@ -334,9 +334,9 @@ When DIRECTORIES-ONLY is non-nil, build a directory source."
                   ((file-exists-p (expand-file-name "bun.lock" root)) "bun")
                   (t "npm"))))
     (when (file-exists-p filename)
-      (with-temp-buffer
-        (insert-file-contents filename)
-        (when-let* ((scripts (gethash "scripts" (json-parse-buffer))))
+      (let ((json-object-type 'hash-table)
+            (json-key-type 'string))
+        (when-let* ((scripts (gethash "scripts" (json-read-file filename))))
           (let (tasks)
             (maphash
              (lambda (name script)
@@ -378,7 +378,7 @@ When DIRECTORIES-ONLY is non-nil, build a directory source."
                     root '("Taskfile.yml" "Taskfile.yaml")))
          (tasks
           (append
-           (and makefile (ezf--make-tasks (expand-file-name makefile root)))
+           (and makefile (ezf--make-tasks root))
            (and justfile (ezf--just-tasks (expand-file-name justfile root)))
            (ezf--package-tasks root)
            (when (file-exists-p (expand-file-name "Cargo.toml" root))
@@ -559,7 +559,8 @@ ARGUMENTS form the Git command and TRANSFORM converts output records."
 LINE is the current command line, CURSOR its cursor position, and QUERY
 the initial input.  INITIAL-NARROW selects a source.  HISTORY-FILE holds
 shell history and COMPLETIONS contains native shell completions."
-  (let* ((default-directory (file-name-as-directory directory))
+  (let* ((default-directory
+          (file-name-as-directory (expand-file-name directory)))
          (narrow (and (not (string-empty-p initial-narrow))
                       (string-to-char initial-narrow)))
          (context (list :shell shell
@@ -570,8 +571,9 @@ shell history and COMPLETIONS contains native shell completions."
                         :completions completions
                         :history-file (and (not (string-empty-p history-file))
                                            history-file)
-                        :git-root (locate-dominating-file
-                                   default-directory ".git")))
+                        :git-root (when-let* ((root (vc-git-root
+                                                     default-directory)))
+                                    (expand-file-name root))))
          (sources
           (delq nil
                 (mapcar (lambda (entry)
