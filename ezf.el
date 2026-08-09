@@ -171,17 +171,17 @@ more horizontal whitespace characters."
                   (lambda (_process output)
                     (let ((records (split-string (concat rest output)
                                                  separator)))
-                      (if (not (cdr records))
-                          (setq rest (car records))
-                        (let ((tail (last records 2)))
-                          (setq rest (cadr tail))
-                          (setcdr tail nil)
-                          (when-let* ((records (delete "" records)))
-                            (funcall sink records))))))
+                      (if (cdr records)
+                          (let ((tail (last records 2)))
+                            (setq rest (cadr tail))
+                            (setcdr tail nil)
+                            (when-let* ((records (delete "" records)))
+                              (funcall sink records)))
+                        (setq rest (car records)))))
                   :sentinel
                   (lambda (finished _event)
                     (when (eq finished process)
-                      (when (not (string-empty-p rest))
+                      (unless (string-empty-p rest)
                         (funcall sink (list rest)))
                       (funcall sink
                                `[indicator
@@ -189,10 +189,9 @@ more horizontal whitespace characters."
                                       'finished
                                     'failed)]))))))
           ('destroy
-           (when process
-             (let ((running process))
-               (setq process nil)
-               (delete-process running)))
+           (when-let* ((running process))
+             (setq process nil)
+             (delete-process running))
            (funcall sink 'destroy))
           (_ (funcall sink action)))))))
 
@@ -265,19 +264,19 @@ When DIRECTORIES-ONLY is non-nil, restrict results to directories."
 (defun ezf--fd-dispatch-source (directories-only _context)
   "Return a dispatcher fd source.
 When DIRECTORIES-ONLY is non-nil, build a directory source."
-  `( :name ,(if directories-only "Directories" "Files")
-     :narrow ,(if directories-only ?d ?f)
-     :category file
-     :hidden ,directories-only
-     :async ,(consult--process-collection
-              (ezf--fd-builder directories-only)
-              :min-input 0
-              :transform
-              (consult--async-map
-               (lambda (candidate)
-                 (string-remove-prefix "./" candidate)))
-              :highlight t)
-     :ezf-action ,(if directories-only :cd :insert)))
+  `(:name ,(if directories-only "Directories" "Files")
+    :narrow ,(if directories-only ?d ?f)
+    :category file
+    :hidden ,directories-only
+    :async ,(consult--process-collection
+             (ezf--fd-builder directories-only)
+             :min-input 0
+             :transform
+             (consult--async-map
+              (lambda (candidate)
+                (string-remove-prefix "./" candidate)))
+             :highlight t)
+    :ezf-action ,(if directories-only :cd :insert)))
 
 (defconst ezf--project-task-files
   '("GNUmakefile" "makefile" "Makefile"
@@ -357,8 +356,7 @@ When DIRECTORIES-ONLY is non-nil, build a directory source."
         (while (and (not (eobp))
                     (or (looking-at-p "^[ \t]") (looking-at-p "^$")))
           (when (looking-at "^  \\([[:alnum:]_.:-]+\\):")
-            (let ((name (match-string-no-properties 1)))
-              (push name tasks)))
+            (push (match-string-no-properties 1) tasks))
           (forward-line))
         (nreverse tasks)))))
 
@@ -388,28 +386,25 @@ When DIRECTORIES-ONLY is non-nil, build a directory source."
                 (ezf--command-items
                  "task" (ezf--taskfile-task-names
                          (expand-file-name taskfile root)))))))
-    (if (equal root directory)
-        tasks
-      (mapcar
-       (lambda (task)
-         (setcdr task
-                 (format "(cd %s && %s)"
-                         (shell-quote-argument (directory-file-name root))
-                         (cdr task)))
-         task)
-       tasks))))
+    (unless (equal root directory)
+      (dolist (task tasks)
+        (setcdr task
+                (format "(cd %s && %s)"
+                        (shell-quote-argument (directory-file-name root))
+                        (cdr task)))))
+    tasks))
 
 (defun ezf--project-task-source (context)
   "Return an asynchronous project task source for CONTEXT."
   (let ((directory (plist-get context :directory)))
     (when-let* ((root (ezf--project-task-root directory)))
-      `( :name "Project tasks"
-         :narrow ?t
-         :category command
-         :async ,(ezf--deferred-collection
-                  (lambda () (ezf--project-tasks root directory))
-                  'command)
-         :ezf-action :replace))))
+      `(:name "Project tasks"
+        :narrow ?t
+        :category command
+        :async ,(ezf--deferred-collection
+                 (lambda () (ezf--project-tasks root directory))
+                 'command)
+        :ezf-action :replace))))
 
 (defconst ezf--git-ref-arguments
   '("for-each-ref" "--sort=-committerdate"
@@ -451,12 +446,12 @@ ARGUMENTS form the Git command and TRANSFORM converts output records."
 (defun ezf--git-ref-source (context)
   "Return an asynchronous Git ref source for CONTEXT."
   (when-let* ((root (plist-get context :git-root)))
-    `( :name "Git refs"
-       :narrow ?r
-       :category git-ref
-       :async ,(ezf--git-async-source
-                root ezf--git-ref-arguments #'ezf--git-ref-candidate)
-       :ezf-action :insert)))
+    `(:name "Git refs"
+      :narrow ?r
+      :category git-ref
+      :async ,(ezf--git-async-source
+               root ezf--git-ref-arguments #'ezf--git-ref-candidate)
+      :ezf-action :insert)))
 
 (defun ezf--git-commit-candidate (record)
   "Turn a Git log RECORD into a display candidate and hash."
@@ -476,14 +471,14 @@ ARGUMENTS form the Git command and TRANSFORM converts output records."
 (defun ezf--git-commit-source (context)
   "Return an asynchronous Git commit source for CONTEXT."
   (when-let* ((root (plist-get context :git-root)))
-    `( :name "Git commits"
-       :narrow ?c
-       :category git-commit
-       :hidden t
-       :async ,(ezf--git-async-source
-                root ezf--git-commit-arguments
-                #'ezf--git-commit-candidate)
-       :ezf-action :insert)))
+    `(:name "Git commits"
+      :narrow ?c
+      :category git-commit
+      :hidden t
+      :async ,(ezf--git-async-source
+               root ezf--git-commit-arguments
+               #'ezf--git-commit-candidate)
+      :ezf-action :insert)))
 
 (defun ezf--git-read-path (text)
   "Read the first Git porcelain path from TEXT."
@@ -515,14 +510,14 @@ ARGUMENTS form the Git command and TRANSFORM converts output records."
   "Return an asynchronous Git changed-files source for CONTEXT."
   (let ((directory (plist-get context :directory)))
     (when-let* ((root (plist-get context :git-root)))
-      `( :name "Git changed files"
-         :narrow ?g
-         :category file
-         :async ,(ezf--git-async-source
-                  root ezf--git-status-arguments
-                  (apply-partially #'ezf--git-status-candidate
-                                   root directory))
-         :ezf-action :insert))))
+      `(:name "Git changed files"
+        :narrow ?g
+        :category file
+        :async ,(ezf--git-async-source
+                 root ezf--git-status-arguments
+                 (apply-partially #'ezf--git-status-candidate
+                                  root directory))
+        :ezf-action :insert))))
 
 (defun ezf--shell-completion-items (records)
   "Return shell completion candidates built from RECORDS."
@@ -540,11 +535,11 @@ ARGUMENTS form the Git command and TRANSFORM converts output records."
   "Return native shell completions for CONTEXT."
   (when-let* ((items (ezf--shell-completion-items
                       (plist-get context :completions))))
-    `( :name "Shell completions"
-       :narrow ?s
-       :category command
-       :items ,items
-       :ezf-action :insert)))
+    `(:name "Shell completions"
+      :narrow ?s
+      :category command
+      :items ,items
+      :ezf-action :insert)))
 
 (defun ezf--dispatch-action (candidate source context)
   "Build the shell action for CANDIDATE from SOURCE and CONTEXT."
@@ -639,15 +634,15 @@ shell history and COMPLETIONS contains native shell completions."
 (defun ezf--history-dispatch-source (context)
   "Return an asynchronous shell history source for CONTEXT."
   (when-let* ((filename (plist-get context :history-file)))
-    `( :name "History"
-       :narrow ?h
-       :category command
-       :hidden t
-       :async ,(ezf--deferred-collection
-                (lambda ()
-                  (ezf--history-candidates (ezf--read filename)))
-                'command)
-       :ezf-action :replace)))
+    `(:name "History"
+      :narrow ?h
+      :category command
+      :hidden t
+      :async ,(ezf--deferred-collection
+               (lambda ()
+                 (ezf--history-candidates (ezf--read filename)))
+               'command)
+      :ezf-action :replace)))
 
 (ezf-define-source "generic" #'ezf--generic-source)
 (ezf-define-source "dispatch" #'ezf--dispatch-source)
