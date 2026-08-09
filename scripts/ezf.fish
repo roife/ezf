@@ -108,7 +108,11 @@ function ezf-dispatch-widget --description 'Select from all ezf sources'
         (complete -C (string sub --length $cursor "$line"))
     set -l response (__ezf-call dispatch fish "$PWD" "$line" \
         $cursor "$query" "$narrow" "$history_file" $completions | string split0)
-    set -q response[1]; and __ezf-action "$response[2]" "$response[3]"
+    if set -q response[1]
+        __ezf-action "$response[2]" "$response[3]"
+    else
+        commandline -f repaint
+    end
 end
 
 function ezf-file-widget --description 'Paste a selected path onto the command line'
